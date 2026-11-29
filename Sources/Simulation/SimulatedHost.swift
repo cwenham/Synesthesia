@@ -21,21 +21,21 @@ public actor SimulatedHost: HostLink {
     private let epoch: ContinuousClock.Instant
     private let started: Date
     private var closed = false
-    /// What a client may do: observe only, unless made with more, as a test of injecting.
-    public let capabilities: [String]
+    /// The `meep.daemon.*` permissions a client holds: observe only, unless made with more, as a test of injecting.
+    public let permissions: [DaemonPermission]
     /// Messages sent in, by pipeline and module label, for taps on that module to show.
     private var injected: [String: [TappedMessage]] = [:]
     private var injections = 0
 
     public init(
         name: String = "simulated", latency: Duration = .milliseconds(20), pipelines: [PipelineSpec] = PipelineSpec.demo,
-        capabilities: [String] = ["observe"], clockSkew: Duration = .zero, cores: Int = 8
+        permissions: [DaemonPermission] = [.observe], clockSkew: Duration = .zero, cores: Int = 8
     ) {
         self.name = name
         id = Self.id(for: name)
         self.latency = latency
         pipelineSpecs = pipelines
-        self.capabilities = capabilities
+        self.permissions = permissions
         self.clockSkew = clockSkew
         self.cores = cores
         epoch = clock.now
@@ -76,7 +76,8 @@ public actor SimulatedHost: HostLink {
         try await answer()
         let identity = identity
         return DaemonInfo(
-            version: "simulated", processId: 0, socket: "simulated://\(name)", capabilities: capabilities, pipelines: pipelineSpecs.map(\.name),
+            version: "simulated", processId: 0, socket: "simulated://\(name)", permissions: permissions.map(\.rawValue),
+            client: "synesthesia, a simulated client", pipelines: pipelineSpecs.map(\.name),
             id: id, names: identity.names, addresses: identity.addresses, listening: listening, sending: sending, clock: clockNow
         )
     }
@@ -203,8 +204,8 @@ public actor SimulatedHost: HostLink {
     public func inject(_ name: String, module: String, _ body: InjectBody) async throws -> Injected {
         try await answer()
         let (spec, index) = try findModule(module, of: name)
-        guard capabilities.contains("inject") else {
-            throw HostError.refused(status: 403, message: "That needs the inject capability, and you have observe.", details: [])
+        guard permissions.contains(.inject) else {
+            throw HostError.refused(status: 403, message: "That needs meep.daemon.inject, and your credential holds \(permissions.map(\.rawValue).joined(separator: " and ")).", details: [])
         }
         injections += 1
         let id = UUID().uuidString.lowercased()
@@ -409,6 +410,10 @@ public struct PipelineSpec: Sendable {
         public var peer: String?
         /// For a Fetch or Send, the share of what it sends that's turned away (4xx).
         public var rejects: Double
+        /// What a message needs to reach it, as `@permission` and its verb say; nil when it isn't gated.
+        public var permissions: [String]?
+        /// The share of what reaches it that its gate refuses, each refusal a `PermissionDenied` it emits.
+        public var denies: Double
 
         /// The inflection a daemon would resolve it to, as Meep's own verbs have them: `HTTP` for a network verb with
         /// an http address, `Reply` for a Send without one, and otherwise the verb's own.
@@ -427,8 +432,11 @@ public struct PipelineSpec: Sendable {
         public init(
             _ verb: String, _ role: VerbRole, name: String? = nil, from: [Int] = [], rate: Double = 0, passes: Double = 1,
             fails: Double = 0, drops: Double = 0, queue: Double = 0, errorsOnly: Bool = false, handlingTime: Double? = nil,
-            address: String? = nil, clients: [SimulatedClient] = [], peer: String? = nil, rejects: Double = 0
+            address: String? = nil, clients: [SimulatedClient] = [], peer: String? = nil, rejects: Double = 0,
+            permissions: [String]? = nil, denies: Double = 0
         ) {
+            self.permissions = permissions
+            self.denies = denies
             self.address = address
             self.clients = clients
             self.peer = peer
@@ -462,7 +470,7 @@ public struct PipelineSpec: Sendable {
                 key: "m\(index + 1)", number: index + 1, module: label(index), verb: module.verb, role: module.role,
                 inflections: [module.inflection],
                 span: GraphSpan(file: path, startLine: index + 1, startColumn: 1, endLine: index + 1, endColumn: 20),
-                name: module.name, under: module.from.first.map { "m\($0 + 1)" }
+                name: module.name, under: module.from.first.map { "m\($0 + 1)" }, permissions: module.permissions
             )
         }
         let links = modules.enumerated().flatMap { index, module in
@@ -587,12 +595,16 @@ public struct PipelineSpec: Sendable {
                 }
                 let reaching = module.from.reduce(0) { $0 + (module.errorsOnly ? errorsOut[$1] : messagesOut[$1]) }
                 let passingBy = module.errorsOnly ? 0 : module.from.reduce(0) { $0 + errorsOut[$1] }
-                let dropped = reaching * module.drops
-                let queued = min(reaching - dropped, max(0, module.queue * (1 + sin(seconds / 3 + phase))))
-                let handled = max(0, reaching - dropped - queued)
+                // Refused at its gate: neither received nor handled, but each refusal emitted as an error, as Meep2 counts them.
+                let denied = reaching * module.denies
+                let admitted = reaching - denied
+                let dropped = admitted * module.drops
+                let queued = min(admitted - dropped, max(0, module.queue * (1 + sin(seconds / 3 + phase))))
+                let handled = max(0, admitted - dropped - queued)
                 let failed = handled * module.fails
                 let succeeded = handled - failed
-                counts.received = Int64(reaching - dropped)
+                counts.received = Int64(admitted - dropped)
+                counts.denied = Int64(denied)
                 counts.handled = Int64(handled)
                 counts.dropped = Int64(dropped)
                 counts.failed = Int64(failed)
@@ -610,7 +622,8 @@ public struct PipelineSpec: Sendable {
                     counts.emitted = Int64(failed)
                     messagesOut[index] = succeeded
                 }
-                errorsOut[index] = failed + passingBy
+                counts.emitted += Int64(denied)
+                errorsOut[index] = failed + denied + passingBy
             }
             stats.append(counts)
         }
@@ -633,8 +646,8 @@ public struct PipelineSpec: Sendable {
                 ]),
                 ModuleSpec("Where", .filter, name: "Valid", from: [0], passes: 0.92, fails: 0.002, queue: 1),
                 ModuleSpec("Fetch", .step, name: "Prices", from: [1], fails: 0.01, queue: 6, address: "https://prices.example.com/v2/{msg.Sku}", rejects: 0.004),
-                ModuleSpec("Save", .outlet, from: [2], queue: 2),
-                ModuleSpec("Send", .outlet, name: "Reply", from: [2]),
+                ModuleSpec("Save", .outlet, from: [2], queue: 2, permissions: ["WriteOrders", "meep.files.write"], denies: 0.03),
+                ModuleSpec("Send", .outlet, name: "Reply", from: [2], permissions: ["meep.network.send"]),
                 ModuleSpec("WriteLine", .outlet, name: "Problems", from: [2], errorsOnly: true),
             ]),
             PipelineSpec(name: "ticker", modules: [
@@ -666,7 +679,7 @@ public struct PipelineSpec: Sendable {
                 ModuleSpec("Fetch", .step, name: "Enrich", from: [3], fails: 0.01, queue: 12, address: "https://enrich.example.org/lookup?id={msg.Id}"),
                 ModuleSpec("Where", .filter, name: "Large", from: [4], passes: 0.1),
                 ModuleSpec("Send", .outlet, name: "Archive", from: [4], address: "http://simulated.simulated:8443/orders/", peer: me),
-                ModuleSpec("Save", .outlet, name: "Warehouse", from: [4], queue: 4),
+                ModuleSpec("Save", .outlet, name: "Warehouse", from: [4], queue: 4, permissions: ["meep.files.write:~/warehouse/**"]),
                 ModuleSpec("Send", .outlet, name: "Alerts", from: [5], address: "https://hooks.example.com/alerts"),
                 ModuleSpec("WriteLine", .outlet, name: "Rejects", from: [2], errorsOnly: true),
                 ModuleSpec("WriteLine", .outlet, name: "Problems", from: [4], errorsOnly: true),

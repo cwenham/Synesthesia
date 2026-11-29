@@ -413,7 +413,8 @@ public final class PipelineStage {
                 id: key, shape: tile.shape, frame: face, color: color, flash: current ? flash : 0,
                 isHovered: hovered == .tile(key) || pointedFromText == key || dropTarget == .tile(key) || litPath.contains(key),
                 isSelected: selection.contains(key),
-                isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost
+                isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost,
+                isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0
             ))
             addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)
         }
@@ -550,12 +551,15 @@ public final class PipelineStage {
     private func detailText(for module: StageModule) -> String {
         let graphModule = module.graph
         let parameter = graphModule?.parameters.first?.text
-        let modifiers = graphModule?.modifiers.map { "@\($0.name)" } ?? []
+        // A gate's permissions follow, so `@permission` needn't be shown as well.
+        let modifiers = graphModule?.modifiers.filter { $0.name != "permission" }.map { "@\($0.name)" } ?? []
         var parts: [String] = []
         // An unnamed module's title is its verb and number already.
         if module.name != nil { parts.append(module.verb) }
         if let parameter { parts.append(parameter) }
         parts += modifiers
+        // The tile's lock says it's gated; the line says by what.
+        if let needs = graphModule?.permissions, !needs.isEmpty { parts.append(needs.joined(separator: " ")) }
         return parts.joined(separator: " ")
     }
 
@@ -683,7 +687,10 @@ public final class PipelineStage {
         var rate = StageFormat.rate(module.role == .source || module.counts.received == 0 && module.counts.emitted > 0
             ? module.rate(.emitted) : module.rate(.received))
         if module.counts.queued > 0 { rate += ", \(StageFormat.count(module.counts.queued)) queued" }
-        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: tile.color, tile: module.key))
+        // Refusals at its gate say so where they happen; the hover card says why.
+        let denied = module.rate(.denied)
+        if denied > 0 { rate += ", \(StageFormat.rate(denied)) denied" }
+        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: denied > 0 ? theme.colors.error : tile.color, tile: module.key))
     }
 
     // MARK: Pointer and gestures

@@ -44,6 +44,13 @@ struct WebSocketFrameTests {
         #expect(HandshakeReply.endOfHeaders(in: Array("HTTP/1.1 101\r\n".utf8)) == nil)
     }
 
+    /// A daemon refusing a credential answers the upgrade with a 401 whose body, chunked, lists why.
+    @Test func aChunkedRefusalIsJoined() {
+        let body = Array("1a\r\n{\"error\":\"It didn't verify\r\n2\r\n\"}\r\n0\r\n\r\n".utf8)
+        #expect(HandshakeReply.unchunked(body).map { String(decoding: $0, as: UTF8.self) } == #"{"error":"It didn't verify"}"#)
+        #expect(HandshakeReply.unchunked(Array(body.prefix(20))) == nil)
+    }
+
     @Test func aWebSocketTalksOverAnyByteStream() async throws {
         let stream = ScriptedStream()
         async let opened = WebSocket.connect(over: stream, path: "/ws")

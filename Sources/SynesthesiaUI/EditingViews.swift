@@ -285,7 +285,12 @@ struct VerbPalette: View {
         let name = verb.inflection == verb.verb ? verb.verb : "\(verb.verb).\(verb.inflection)"
         // Not a Button: a button tracks the mouse itself, so a drag from it never starts.
         return VStack(alignment: .leading, spacing: 1) {
-            Text(name).font(.callout.monospaced())
+            HStack(spacing: 4) {
+                Text(name).font(.callout.monospaced())
+                if verb.permissionNote != nil {
+                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
             if let description = verb.description {
                 Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -294,7 +299,7 @@ struct VerbPalette: View {
         .contentShape(Rectangle())
         .onTapGesture { add(verb) }
         .onDrag { NSItemProvider(object: VerbDrag.payload(for: verb) as NSString) }
-        .help([name, verb.description].compactMap { $0 }.joined(separator: ": "))
+        .help([[name, verb.description].compactMap { $0 }.joined(separator: ": "), verb.permissionNote].compactMap { $0 }.joined(separator: "\n\n"))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(name)
         .accessibilityAddTraits(.isButton)

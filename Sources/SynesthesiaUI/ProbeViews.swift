@@ -164,9 +164,12 @@ struct MessageRow: View {
             // Not a Button: a button tracks the mouse itself, so a drag from it never starts.
             HStack(spacing: 6) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2).frame(width: 10)
-                Text(message.type).foregroundStyle(message.isError ? .red : .primary)
+                // A type's name never breaks mid-word; the time and summary beside it give way first.
+                Text(message.type).foregroundStyle(message.isError ? .red : .primary).lineLimit(1).fixedSize()
                 Text(Self.time.string(from: message.created)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                if let from = message.emittedBy {
+                if let refusal = message.refusal {
+                    Text(refusal.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(refusal.text ?? refusal.summary)
+                } else if let from = message.emittedBy {
                     Text("from \(from)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -180,6 +183,9 @@ struct MessageRow: View {
             .accessibilityHint(expanded ? "Closes it" : "Opens it")
             .accessibilityAction { expanded.toggle() }
             if expanded {
+                if let refusal = message.refusal {
+                    RefusalReasons(refusal: refusal).padding(.leading, 16)
+                }
                 if let content = message.content {
                     JSONTree(value: content).padding(.leading, 16)
                 }
@@ -187,10 +193,20 @@ struct MessageRow: View {
                     HStack(spacing: 4) {
                         Text("fam").font(.caption).foregroundStyle(.secondary)
                         ForEach(Array(fam.enumerated()), id: \.offset) { _, ancestor in
-                            Button("\(ancestor.type)\(ancestor.emittedBy.map { " from " + $0 } ?? "")") { pick(ancestor.emittedBy) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .help("Pick out the module that made it")
+                            if ancestor.isFromModule {
+                                Button("\(ancestor.type) from \(ancestor.emittedBy ?? "")") { pick(ancestor.emittedBy) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .help("Pick out the module that made it")
+                            } else {
+                                // The pipeline's own verification, or a client's: Meep2's, not a module's.
+                                Text("\(ancestor.type)\(ancestor.maker.map { " from " + $0 } ?? "")")
+                                    .font(.caption).padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
+                                    .help(ancestor.emittedBy == "Client"
+                                        ? "Messages sent in by a client descend from its credential's verification, and hold what it holds"
+                                        : "Every message from a source descends from the pipeline's own verification, which holds what the pipeline does")
+                            }
                         }
                     }
                     .padding(.leading, 16)
@@ -211,6 +227,28 @@ struct MessageRow: View {
         formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter
     }()
+}
+
+/// A refusal's permissions and reasons, one to a line, as a `PermissionDenied` gives them.
+struct RefusalReasons: View {
+    let refusal: Refusal
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("Refused at \(refusal.gate)", systemImage: "lock.fill").font(.callout.weight(.medium)).foregroundStyle(.red)
+            ForEach(Array(refusal.reasons.enumerated()), id: \.offset) { index, reason in
+                VStack(alignment: .leading, spacing: 0) {
+                    if index < refusal.needed.count {
+                        Text(refusal.needed[index]).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Text(reason).font(.callout).textSelection(.enabled)
+                }
+            }
+            if refusal.reasons.isEmpty, let text = refusal.text {
+                Text(text).font(.callout).textSelection(.enabled)
+            }
+        }
+    }
 }
 
 /// What a dragged message carries: its content as JSON, to send again.
@@ -308,7 +346,7 @@ struct InjectComposer: View {
 
     private var module: StageModule? { stage.module(request.key) }
 
-    private var canInject: Bool { host?.info?.capabilities.contains("inject") ?? false }
+    private var canInject: Bool { host?.info?.holds(.inject) ?? false }
 
     /// The modules the message would reach, other than where it starts.
     private var reached: [StageModule] {
@@ -345,7 +383,7 @@ struct InjectComposer: View {
             }
             pathNote
             if !canInject {
-                Label("This connection may only observe, so it can't send messages. The daemon's owner can give it inject.", systemImage: "lock")
+                Label("\(DaemonPermission.inject.lacking(host?.info?.client)) Issue it a credential with meep.daemon.inject on the daemon's machine, or choose another in the host's credential settings.", systemImage: "lock")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
@@ -356,7 +394,7 @@ struct InjectComposer: View {
                 Button("Send") { send() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canInject || sending || (isJSON && parsed == nil))
-                    .help(canInject ? "Send it (⌘↩)" : "Needs the inject capability")
+                    .help(canInject ? "Send it (⌘↩)" : DaemonPermission.inject.lacking(host?.info?.client))
             }
         }
         .padding(16)
@@ -382,7 +420,19 @@ struct InjectComposer: View {
                 Label("This will reach \(Self.list(outlets.map(\.label))), which send outside the pipeline.", systemImage: "arrow.up.forward.square")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            let gates = ([module].compactMap { $0 } + reached).filter { $0.graph?.isGated == true }
+            if !gates.isEmpty {
+                Label("\(Self.list(gates.map { "\($0.label) needs \(Self.list($0.graph?.permissions ?? []))" })). What you send holds what \(holder) holds, so it may be refused there.", systemImage: "lock")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    /// Whose permissions an injected message holds (Meep2 phase 7): the pipeline's, for the daemon's own user, or the
+    /// client's credential's.
+    private var holder: String {
+        guard let client = host?.info?.client, !client.hasSuffix("the daemon's own user") else { return "the pipeline" }
+        return "\(client)'s credential"
     }
 
     private func send() {

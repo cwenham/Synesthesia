@@ -179,9 +179,9 @@ public struct CountOrder: Codable, Sendable, Equatable {
     public static let places = ["received", "sent", "bytesReceived", "bytesSent", "failed", "rejected"]
 
     public static let standard = CountOrder(
-        modules: ["received", "handled", "emitted", "passed", "busy", "queued", "dropped", "filtered", "failed", "restarts", "expired", "refused"],
+        modules: ["received", "handled", "emitted", "passed", "busy", "queued", "dropped", "filtered", "failed", "restarts", "expired", "refused", "denied"],
         links: ["carried", "errors"], bytes: ["received", "sent"],
-        totals: ["received", "handled", "emitted", "passed", "busy", "queued", "dropped", "filtered", "failed", "restarts", "expired", "refused", "sourced", "bytesReceived", "bytesSent"],
+        totals: ["received", "handled", "emitted", "passed", "busy", "queued", "dropped", "filtered", "failed", "restarts", "expired", "refused", "denied", "sourced", "bytesReceived", "bytesSent"],
         arrivals: places, destinations: places
     )
 
@@ -364,6 +364,7 @@ extension ModuleStats {
             case "restarts": stats.restarts = value
             case "expired": stats.expired = value
             case "refused": stats.refused = value
+            case "denied": stats.denied = value
             default: break
             }
         }

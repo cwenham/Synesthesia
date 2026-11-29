@@ -8,8 +8,12 @@ public struct DaemonInfo: Codable, Sendable, Equatable {
     public var version: String
     public var processId: Int
     public var socket: String
-    /// observe, inject and control, or fewer.
-    public var capabilities: [String]
+    /// The `meep.daemon.*` permissions the client holds: `meep.daemon.observe`, `.inject` and `.control`, or fewer
+    /// (Meep2 phase 7). The daemon's own user, on its socket, holds all three.
+    public var permissions: [String]
+    /// Who the daemon takes the client to be: its credential's key ID, or "…, the daemon's own user". Nil from a
+    /// simulated host.
+    public var client: String?
     /// The names of the pipelines it runs, or ran recently.
     public var pipelines: [String]
     /// A lasting ID for the daemon, made once and kept in its folder, so it's known however it's reached. Nil from
@@ -27,14 +31,15 @@ public struct DaemonInfo: Codable, Sendable, Equatable {
     public var clock: Int64?
 
     public init(
-        version: String, processId: Int, socket: String, capabilities: [String], pipelines: [String], id: String? = nil,
-        names: [String]? = nil, addresses: [String]? = nil, listening: [ListenAddress]? = nil, sending: [SendAddress]? = nil,
-        clock: Int64? = nil
+        version: String, processId: Int, socket: String, permissions: [String], client: String? = nil, pipelines: [String],
+        id: String? = nil, names: [String]? = nil, addresses: [String]? = nil, listening: [ListenAddress]? = nil,
+        sending: [SendAddress]? = nil, clock: Int64? = nil
     ) {
         self.version = version
         self.processId = processId
         self.socket = socket
-        self.capabilities = capabilities
+        self.permissions = permissions
+        self.client = client
         self.pipelines = pipelines
         self.id = id
         self.names = names
@@ -42,6 +47,38 @@ public struct DaemonInfo: Codable, Sendable, Equatable {
         self.listening = listening
         self.sending = sending
         self.clock = clock
+    }
+
+    /// Whether the client holds `permission`.
+    public func holds(_ permission: DaemonPermission) -> Bool {
+        permissions.contains(permission.rawValue)
+    }
+}
+
+/// What a daemon's client may do (Meep2 phase 7): each is a permission its credential holds.
+public enum DaemonPermission: String, Sendable, CaseIterable {
+    /// Read pipelines, graphs, counts and taps.
+    case observe = "meep.daemon.observe"
+    /// Send messages into modules.
+    case inject = "meep.daemon.inject"
+    /// Start, stop, reload and edit pipelines.
+    case control = "meep.daemon.control"
+
+    /// Its last word, as it's shown beside a host: observe, inject or control.
+    public var shortName: String { String(rawValue.split(separator: ".").last ?? "") }
+
+    /// What it lets a client do, for people.
+    public var meaning: String {
+        switch self {
+        case .observe: "see pipelines, their counts and taps"
+        case .inject: "send messages into modules"
+        case .control: "reload and edit pipelines"
+        }
+    }
+
+    /// Why something needs this permission and the client hasn't it, for a control's help.
+    public func lacking(_ client: String?) -> String {
+        "Needs \(rawValue), which \(client.map { "\($0)'s credential" } ?? "the credential Synesthesia presents") doesn't hold."
     }
 }
 
@@ -245,13 +282,17 @@ public struct ModuleStats: Codable, Sendable, Equatable {
     public var restarts: Int64
     public var expired: Int64
     public var refused: Int64
+    /// Messages refused at its gate (`@permission`, or what its verb requires), refusals by its own checks in code, and
+    /// a Listen's requests or connections it turned away for want of a signature or an answer to its challenge
+    /// (Meep2 phase 4). Each refusal is also a `PermissionDenied` it emits.
+    public var denied: Int64
     /// Messages waiting in the module's buffer now.
     public var queued: Int64
 
     public init(
         received: Int64 = 0, handled: Int64 = 0, emitted: Int64 = 0, passed: Int64 = 0, dropped: Int64 = 0,
         filtered: Int64 = 0, failed: Int64 = 0, restarts: Int64 = 0, expired: Int64 = 0, refused: Int64 = 0,
-        queued: Int64 = 0
+        denied: Int64 = 0, queued: Int64 = 0
     ) {
         self.received = received
         self.handled = handled
@@ -263,6 +304,7 @@ public struct ModuleStats: Codable, Sendable, Equatable {
         self.restarts = restarts
         self.expired = expired
         self.refused = refused
+        self.denied = denied
         self.queued = queued
     }
 
@@ -274,7 +316,7 @@ public struct ModuleStats: Codable, Sendable, Equatable {
             received: try count(.received), handled: try count(.handled), emitted: try count(.emitted),
             passed: try count(.passed), dropped: try count(.dropped), filtered: try count(.filtered),
             failed: try count(.failed), restarts: try count(.restarts), expired: try count(.expired),
-            refused: try count(.refused), queued: try count(.queued)
+            refused: try count(.refused), denied: try count(.denied), queued: try count(.queued)
         )
     }
 
@@ -339,6 +381,13 @@ public struct GraphModule: Codable, Sendable, Equatable {
     public var copyOf: String?
     public var templates: [GraphTemplateUse]?
     public var include: GraphInclude?
+    /// What a message needs to reach it: its `@permission`s, then what its verb always requires, such as
+    /// `["ReadNotes", "meep.files.write:~/notes/**"]`. On a source, what the pipeline must hold for it to start. Nil
+    /// when it isn't gated (Meep2 phase 4).
+    public var permissions: [String]?
+
+    /// Whether it's gated, so a message must hold permissions to reach it.
+    public var isGated: Bool { !(permissions ?? []).isEmpty }
 
     /// The role, or ``VerbRole/step`` for one this version doesn't know.
     public var verbRole: VerbRole { VerbRole(rawValue: role) ?? .step }
@@ -347,7 +396,7 @@ public struct GraphModule: Codable, Sendable, Equatable {
         key: String, number: Int, module: String, verb: String, role: VerbRole, inflections: [String] = [],
         parameters: [GraphParameter] = [], modifiers: [GraphModifier] = [], span: GraphSpan, name: String? = nil,
         plugin: String? = nil, under: String? = nil, feeder: Bool = false, copyOf: String? = nil,
-        templates: [GraphTemplateUse]? = nil, include: GraphInclude? = nil
+        templates: [GraphTemplateUse]? = nil, include: GraphInclude? = nil, permissions: [String]? = nil
     ) {
         self.key = key
         self.number = number
@@ -365,6 +414,7 @@ public struct GraphModule: Codable, Sendable, Equatable {
         self.copyOf = copyOf
         self.templates = templates
         self.include = include
+        self.permissions = permissions
     }
 }
 
@@ -537,8 +587,70 @@ public struct TappedMessage: Codable, Sendable, Equatable, Identifiable {
         self.fam = fam
     }
 
-    /// Whether it's an error, which travels @errors wires.
-    public var isError: Bool { type == "ErrorMessage" || type.hasSuffix("Error") }
+    /// Whether it's an error, which travels @errors wires: an `ErrorMessage`, or a type made from one, such as
+    /// `PermissionDenied`, whose content has its `Error` text.
+    public var isError: Bool {
+        if type == "ErrorMessage" || type.hasSuffix("Error") || type == "PermissionDenied" { return true }
+        if case .object(let fields)? = content, case .string(_)? = fields["Error"] { return true }
+        return false
+    }
+}
+
+extension TappedMessage {
+    /// What a `PermissionDenied` says (Meep2 phase 4): which module refused the message, which permissions it lacked,
+    /// and why, one reason for each. Nil for any other message.
+    public var refusal: Refusal? {
+        guard type == "PermissionDenied", case .object(let fields)? = content else { return nil }
+        let needed: [String] = fields["Needed"]?.array?.compactMap { permission in
+            if let name = permission.string { return name }
+            guard let name = permission["Name"]?.string else { return nil }
+            if let scope = permission["Scope"]?.string, !scope.isEmpty { return "\(name):\(scope)" }
+            return name
+        } ?? []
+        return Refusal(
+            gate: fields["Gate"]?.string ?? emittedBy ?? "A module", needed: needed,
+            reasons: fields["Reasons"]?.array?.compactMap(\.string) ?? [], text: fields["Error"]?.string
+        )
+    }
+}
+
+/// Why a gate refused a message: what a `PermissionDenied` carries, for showing one reason to a line.
+public struct Refusal: Sendable, Equatable {
+    /// The module that refused it, as the daemon names modules.
+    public var gate: String
+    /// The permissions it needed and the message didn't hold, with their scopes, as `meep.files.write:~/notes/**`.
+    public var needed: [String]
+    /// Why the message didn't hold each, in the same order.
+    public var reasons: [String]
+    /// The error's whole text, as the daemon's log has it.
+    public var text: String?
+
+    public init(gate: String, needed: [String], reasons: [String], text: String? = nil) {
+        self.gate = gate
+        self.needed = needed
+        self.reasons = reasons
+        self.text = text
+    }
+
+    /// One line, such as "WriteLine #2 needs ReadNotes".
+    public var summary: String {
+        needed.isEmpty ? "\(gate) refused it" : "\(gate) needs \(needed.joined(separator: " and "))"
+    }
+}
+
+extension TappedMessage.Ancestor {
+    /// Who made it, for people. Meep2's own makers aren't modules of the graph: `Pipeline` emits the pipeline's own
+    /// verification at the top of every message's family, and `Client` a daemon client's, for messages it sent in.
+    public var maker: String? {
+        switch emittedBy {
+        case "Pipeline": "the pipeline's own credential"
+        case "Client": "the credential of the client that sent it in"
+        default: emittedBy
+        }
+    }
+
+    /// Whether it was made by a module of the graph, which can be picked out on the canvas.
+    public var isFromModule: Bool { emittedBy != nil && emittedBy != "Pipeline" && emittedBy != "Client" }
 }
 
 /// One message from a debug tap, with how many the tap has had to leave out so far because its reader fell behind.

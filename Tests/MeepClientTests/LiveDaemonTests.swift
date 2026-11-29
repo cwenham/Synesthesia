@@ -16,7 +16,7 @@ struct LiveDaemonTests {
         async let pipelines = daemon.pipelines()
         async let detail = daemon.pipeline(pipeline)
         async let graph = daemon.graph(pipeline)
-        #expect(try await info.capabilities.contains("observe"))
+        #expect(try await info.holds(.observe))
         #expect(try await pipelines.contains { $0.name == pipeline })
         #expect(try await detail.modules.count == graph.modules.count)
         await daemon.close()
@@ -71,7 +71,7 @@ struct LiveDaemonTests {
 
     @Test func injectingSaysWhatWasSent() async throws {
         let daemon = try await DaemonConnection.connect(socketPath: socket)
-        guard try await daemon.info().capabilities.contains("inject") else { return }
+        guard try await daemon.info().holds(.inject) else { return }
         let graph = try await daemon.graph(pipeline)
         let last = try #require(graph.modules.last)
         let text = try await daemon.inject(pipeline, module: "\(last.number)", .text("from Synesthesia's tests"))

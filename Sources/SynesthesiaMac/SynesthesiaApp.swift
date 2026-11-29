@@ -1,6 +1,7 @@
 import AppKit
 import Assistant
 import CodeEditing
+import Credentials
 import ContinuumKit
 import LanguageClient
 import MeepClient
@@ -219,10 +220,17 @@ final class AppModel: HostManaging {
             MainActor.assumeIsolated { mcp.stop() }
             languageProcess.replace(with: nil)
         }
+        followLocal()
+        for remote in store.remotes { followRemote(remote) }
+    }
+
+    /// Follows this Mac's daemon, presenting the credential kept for it if there is one: none is needed as the
+    /// daemon's own user, but one is to reach another user's daemon here.
+    private func followLocal() {
         let socket = DaemonConnection.defaultSocketPath
         let local = continuum.add(host: "local", title: "This Mac", kind: .local(socketPath: socket))
-        follow(local) { try await DaemonConnection.connect(socketPath: socket) }
-        for remote in store.remotes { followRemote(remote) }
+        let credential = store.credentials[local.name]
+        follow(local) { try await DaemonConnection.connect(socketPath: socket, as: credential?.identity()) }
     }
 
     /// Adds or removes the pretend host, which shows what the views do with busier pipelines than you may have.
@@ -236,8 +244,12 @@ final class AppModel: HostManaging {
         }
     }
 
-    private func follow(_ host: MeepHost, connect: @escaping @Sendable () async throws -> any HostLink) {
-        if let saved = store.budgets[host.name] { host.budget = saved > 0 ? saved : nil }
+    private func follow(_ host: MeepHost, budget: Double?? = nil, connect: @escaping @Sendable () async throws -> any HostLink) {
+        if let budget {
+            host.budget = budget
+        } else if let saved = store.budgets[host.name] {
+            host.budget = saved > 0 ? saved : nil
+        }
         let session = HostSession(host: host, connect: connect)
         sessions[host.name] = session
         session.start()
@@ -245,17 +257,35 @@ final class AppModel: HostManaging {
 
     // MARK: Hosts on other machines
 
-    /// Follows a host through a tunnel: ssh forwards its daemon's socket to one here, and the connection closes the
-    /// tunnel when it closes. A new tunnel is made each time the host is tried again.
+    /// Follows a host on another machine, as it's reached, presenting the credential kept for it if there is one.
     private func followRemote(_ remote: HostStore.Remote) {
-        let host = continuum.add(host: remote.name, title: remote.title, kind: .remote(remote.target))
-        host.budget = remote.budget
+        let credential = store.credentials[remote.name]
+        switch remote.reach {
+        case .ssh(let target):
+            let host = continuum.add(host: remote.name, title: remote.title, kind: .remote(target))
+            host.budget = remote.budget
+            follow(host, budget: remote.budget, connect: tunnelled(to: target, host: host, credential: credential))
+        case .https(let target):
+            let host = continuum.add(host: remote.name, title: remote.title, kind: .https(target))
+            follow(host, budget: remote.budget) {
+                guard let url = target.url else { throw HostError.unreadable("\(target.address) isn't an https:// address.") }
+                guard let identity = try credential?.identity() else {
+                    throw HostError.refused(status: 401, message: "A daemon on another machine needs a credential from Synesthesia. Choose one in \(remote.title)'s credential settings.", details: [])
+                }
+                return try await DaemonConnection.connect(to: url, tls: try target.tls(), as: identity)
+            }
+        }
+    }
+
+    /// Connects through a tunnel: ssh forwards the daemon's socket to one here, and the connection closes the tunnel
+    /// when it closes. A new tunnel is made each time the host is tried again.
+    private func tunnelled(to target: SSHTarget, host: MeepHost, credential: CredentialChoice?) -> @Sendable () async throws -> any HostLink {
         let tunnels = tunnels
-        let target = remote.target
-        let session = HostSession(host: host) {
+        return {
+            let identity = try credential?.identity()
             let tunnel = try await tunnels.open(target)
             do {
-                let connection = try await DaemonConnection.open(over: tunnel.connect())
+                let connection = try await DaemonConnection.open(over: tunnel.connect(), as: identity)
                 await connection.onClose { tunnel.close() }
                 await MainActor.run { host.route = tunnel.route }
                 if let expected = tunnel.expectedID, let id = try await connection.info().id, id != expected {
@@ -269,14 +299,13 @@ final class AppModel: HostManaging {
                 throw error
             }
         }
-        sessions[host.name] = session
-        session.start()
     }
 
-    func addRemoteHost(title: String, target: SSHTarget, budget: Double?) {
+    func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {
         let taken = Set(continuum.hosts.map(\.name))
-        let remote = HostStore.Remote(name: HostStore.name(for: title, taken: taken), title: title, target: target, budget: budget)
+        let remote = HostStore.Remote(name: HostStore.name(for: title, taken: taken), title: title, reach: reach, budget: budget)
         store.remotes.append(remote)
+        store.credentials[remote.name] = credential
         try? store.save()
         followRemote(remote)
         workspace.selection = MeepAddress(host: remote.name)
@@ -286,8 +315,28 @@ final class AppModel: HostManaging {
         sessions.removeValue(forKey: host.name)?.stop()
         continuum.remove(host: host.name)
         store.remotes.removeAll { $0.name == host.name }
+        store.credentials.removeValue(forKey: host.name)
         try? store.save()
         if workspace.selection?.host == host.name { workspace.selection = nil }
+    }
+
+    func credential(for host: MeepHost) -> CredentialChoice? {
+        store.credentials[host.name]
+    }
+
+    func setConnection(of host: MeepHost, credential: CredentialChoice?, https: HTTPSTarget?) {
+        store.credentials[host.name] = credential
+        let index = store.remotes.firstIndex { $0.name == host.name }
+        if let index, let https { store.remotes[index].reach = .https(https) }
+        try? store.save()
+        // A new session with the new settings; the host keeps its place, and is made again if how it's reached changed.
+        sessions.removeValue(forKey: host.name)?.stop()
+        if let index {
+            if https != nil { continuum.remove(host: host.name) }
+            followRemote(store.remotes[index])
+        } else if host.name == "local" {
+            followLocal()
+        }
     }
 
     func budgetChanged(_ host: MeepHost) {

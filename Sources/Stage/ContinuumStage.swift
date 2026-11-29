@@ -901,8 +901,14 @@ public struct HostSummary {
 
     @MainActor public init(_ host: MeepHost) {
         guard host.isReachable else {
-            line = "can't be reached; as last seen"
-            short = "unreachable"
+            if case .refused = host.status {
+                // Said where it shows: the daemon answered, but turned Synesthesia's credential away.
+                line = "refused Synesthesia's credential; as last seen"
+                short = "refused"
+            } else {
+                line = "can't be reached; as last seen"
+                short = "unreachable"
+            }
             return
         }
         var parts = ["\(host.pipelines.count) pipeline\(host.pipelines.count == 1 ? "" : "s")"]

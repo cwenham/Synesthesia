@@ -1,1 +1,1 @@
-{"version":"1.0.0","processId":4242,"socket":"/Users/example/.meep/daemon/meep.sock","capabilities":["observe","inject","control"],"pipelines":["busy","slow"]}
+{"version":"1.0.0","processId":4242,"socket":"/Users/example/.meep/daemon/meep.sock","permissions":["meep.daemon.observe","meep.daemon.inject","meep.daemon.control"],"client":"example, the daemon\u0027s own user","pipelines":["busy","slow"]}

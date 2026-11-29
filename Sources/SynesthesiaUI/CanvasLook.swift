@@ -25,6 +25,7 @@ public enum CanvasLook {
     public static func start(defaults: UserDefaults = .standard) {
         apply(defaults: defaults)
         guard observer == nil else { return }
+        nonisolated(unsafe) let defaults = defaults
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { _ in
             MainActor.assumeIsolated { apply(defaults: defaults) }
         }

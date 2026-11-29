@@ -132,9 +132,9 @@ struct SimulationTests {
             let into = module.from.compactMap { links["m\($0 + 1)>m\(index + 1)"] }
             let messages = into.reduce(0) { $0 + $1.carried - $1.errors }
             let errors = into.reduce(0) { $0 + $1.errors }
-            // What reaches it is what it received, plus what it dropped, give or take rounding.
+            // What reaches it is what it received, plus what it dropped and what its gate denied, give or take rounding.
             let reaching = module.errorsOnly ? errors : messages
-            #expect(abs(reaching - counts.received - counts.dropped) <= Int64(module.from.count) + 1, "\(pipeline) m\(index + 1)")
+            #expect(abs(reaching - counts.received - counts.dropped - counts.denied) <= Int64(module.from.count) + 2, "\(pipeline) m\(index + 1)")
             if module.role == .filter {
                 #expect(abs(counts.passed + counts.emitted + counts.heldBack - counts.handled) <= 2)
             }
@@ -163,10 +163,10 @@ actor Counter {
 @MainActor
 @Suite(.simulatedHosts)
 struct ProbeTests {
-    private func following(capabilities: [String] = ["observe"]) async throws -> (MeepHost, HostSession, SimulatedHost) {
+    private func following(permissions: [DaemonPermission] = [.observe]) async throws -> (MeepHost, HostSession, SimulatedHost) {
         let continuum = Continuum()
         let host = continuum.add(host: "sim", kind: .simulated)
-        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), capabilities: capabilities)
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), permissions: permissions)
         let session = HostSession(host: host, settings: .init(statsEvery: .milliseconds(50), listEvery: .milliseconds(50))) { link }
         session.start()
         try await waitUntil { host.pipeline("ticker")?.graph != nil && host.link != nil }

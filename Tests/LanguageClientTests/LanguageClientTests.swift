@@ -348,3 +348,15 @@ extension LiveLanguageServerTests {
         await server.shutdown()
     }
 }
+
+/// The verb catalogue's permissions (Meep2 phases 4 and 6), as `meep/verbs` gives them.
+struct VerbPermissionTests {
+    @Test func whatAVerbNeedsAndChecksIsReadForItsDescription() throws {
+        let json = #"{"verb": "Save", "inflection": "File", "role": "outlet", "kind": "inflection", "parameters": [], "takes": [], "emits": [], "requires": ["meep.files.write"], "checks": ["meep.files.write, on each file it writes"]}"#
+        let entry = try JSONDecoder().decode(VerbEntry.self, from: Data(json.utf8))
+        #expect(entry.requires == ["meep.files.write"])
+        #expect(entry.permissionNote == "Always needs meep.files.write.\nChecks meep.files.write, on each file it writes.")
+        let plain = #"{"verb": "Where", "inflection": "Where", "role": "filter", "kind": "inflection", "parameters": [], "takes": [], "emits": []}"#
+        #expect(try JSONDecoder().decode(VerbEntry.self, from: Data(plain.utf8)).permissionNote == nil)
+    }
+}

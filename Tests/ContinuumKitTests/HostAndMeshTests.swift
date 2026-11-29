@@ -1,3 +1,4 @@
+import Credentials
 import FlowKit
 import Foundation
 import MeepClient
@@ -172,10 +173,18 @@ struct HostStoreTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synesthesia-hosts-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         var store = HostStore()
-        store.remotes.append(.init(name: "lab", title: "Lab", target: SSHTarget(destination: "me@lab", port: 2222, options: ["-i", "~/.ssh/lab"]), budget: 32_000))
+        store.remotes.append(.init(name: "lab", title: "Lab", reach: .ssh(SSHTarget(destination: "me@lab", port: 2222, options: ["-i", "~/.ssh/lab"])), budget: 32_000))
+        store.remotes.append(.init(name: "pi", title: "Pi", reach: .https(HTTPSTarget(address: "https://pi.local:7380", daemonCertificate: "~/ca.pem", clientCertificate: "ab12", clientCertificateName: "me")), budget: nil))
         store.budgets["local"] = 500_000
+        store.credentials["pi"] = CredentialChoice(certificate: "~/.meep/clients/me/me-cert.pub", key: .agent(socket: nil))
+        store.credentials["local"] = CredentialChoice(certificate: "~/me-cert.pub", key: .enclave("~/me.enclave"))
         try store.save(to: url)
         #expect(HostStore.load(from: url) == store)
+        // Hosts kept before they could be reached over TLS, and before credentials, still read.
+        let before = #"{"remotes": [{"name": "lab", "title": "Lab", "target": {"destination": "me@lab"}, "budget": 64000}], "budgets": {}}"#
+        let old = try JSONDecoder().decode(HostStore.self, from: Data(before.utf8))
+        #expect(old.remotes.first?.reach == .ssh(SSHTarget(destination: "me@lab")))
+        #expect(old.credentials.isEmpty)
         #expect(HostStore.load(from: url.appendingPathExtension("missing")) == HostStore())
         // A target written before ssh options were kept still reads.
         let older = #"{"destination": "me@lab"}"#

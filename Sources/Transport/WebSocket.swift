@@ -17,6 +17,8 @@ public actor WebSocket {
     private var buffer: [UInt8]
     private var fragments: (opcode: WebSocketFrame.Opcode, payload: [UInt8])?
     private var closed = false
+    /// Why the server closed the WebSocket, from its close frame, if it said.
+    public private(set) var closeReason: String?
 
     private init(stream: any ByteStream, leftover: [UInt8]) {
         self.stream = stream
@@ -55,6 +57,19 @@ public actor WebSocket {
             received += more
         }
         let reply = try HandshakeReply(String(decoding: received[..<end], as: UTF8.self))
+        if reply.status != 101 {
+            // A refusal's body says why, as a daemon's 401 lists what failed: read as much as it says it has, or its
+            // chunks to the last.
+            var body = Array(received[end...])
+            if reply.headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
+                while HandshakeReply.unchunked(body) == nil, body.count < 64 * 1024, let more = try? await stream.receive(), !more.isEmpty { body += more }
+                body = HandshakeReply.unchunked(body) ?? body
+            } else {
+                let length = min(Int(reply.headers["content-length"] ?? "") ?? 0, 64 * 1024)
+                while body.count < length, let more = try? await stream.receive(), !more.isEmpty { body += more }
+            }
+            throw TransportError.refused(status: reply.status, body: String(decoding: body, as: UTF8.self))
+        }
         try reply.check(key: key)
         return WebSocket(stream: stream, leftover: Array(received[end...]))
     }
@@ -98,6 +113,9 @@ public actor WebSocket {
         case .pong:
             return nil
         case .close:
+            if frame.payload.count > 2, let reason = String(validating: frame.payload.dropFirst(2), as: UTF8.self), !reason.isEmpty {
+                closeReason = reason
+            }
             if !closed {
                 try? await send(WebSocketFrame(opcode: .close, payload: Array(frame.payload.prefix(2))))
                 closed = true
@@ -248,6 +266,22 @@ struct HandshakeReply {
     static func accept(for key: String) -> String {
         let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
         return Data(digest).base64EncodedString()
+    }
+
+    /// A chunked body (RFC 9112, section 7.1) joined, or nil until its last chunk has come.
+    static func unchunked(_ bytes: [UInt8]) -> [UInt8]? {
+        var body: [UInt8] = []
+        var index = 0
+        while true {
+            guard let lineEnd = (index..<max(index, bytes.count - 1)).first(where: { bytes[$0] == 13 && bytes[$0 + 1] == 10 }) else { return nil }
+            let sizeText = String(decoding: bytes[index..<lineEnd], as: UTF8.self).split(separator: ";").first ?? ""
+            guard let size = Int(sizeText.trimmingCharacters(in: .whitespaces), radix: 16) else { return nil }
+            let start = lineEnd + 2
+            if size == 0 { return body }
+            guard start + size + 2 <= bytes.count else { return nil }
+            body += bytes[start..<start + size]
+            index = start + size + 2
+        }
     }
 
     /// Where the headers end, just after the blank line, if they have.

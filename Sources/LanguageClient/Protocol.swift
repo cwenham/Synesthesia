@@ -243,6 +243,17 @@ public struct VerbEntry: Codable, Sendable, Equatable {
     /// The C# class.
     public var `class`: String?
     public var source: Source?
+    /// The permissions it always needs, which a pipeline can't remove (`[RequiresPermission]`, Meep2 phase 4).
+    public var requires: [String]?
+    /// What it checks in its own code against what it touches, as "meep.files.write, on each file it writes"
+    /// (`[ChecksPermission]`, Meep2 phase 6).
+    public var checks: [String]?
+
+    /// What it needs and checks, one to a line, for a description: nil when it needs nothing.
+    public var permissionNote: String? {
+        let lines = (requires ?? []).map { "Always needs \($0)." } + (checks ?? []).map { "Checks \($0)." }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
 }
 
 /// One suggestion from `textDocument/completion`.

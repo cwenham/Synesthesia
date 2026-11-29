@@ -193,8 +193,14 @@ public struct SSHTunnelProvider: TunnelProvider {
         }
     }
 
+    /// Runs a shell command on the host and returns what it printed, with `input` on its standard input: as for
+    /// setting a host up, asking its `meep` to issue a credential.
+    public func run(_ command: String, on target: SSHTarget, input: Data? = nil) async throws -> String {
+        try await run(options(target) + [target.destination, command], target: target, input: input)
+    }
+
     /// Runs ssh to completion, returning what it printed, or throwing what it said went wrong.
-    func run(_ arguments: [String], target: SSHTarget) async throws -> String {
+    func run(_ arguments: [String], target: SSHTarget, input: Data? = nil) async throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ssh)
         process.arguments = arguments
@@ -202,7 +208,17 @@ public struct SSHTunnelProvider: TunnelProvider {
         let errors = Pipe()
         process.standardOutput = output
         process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
+        if let input {
+            let pipe = Pipe()
+            process.standardInput = pipe
+            pipe.fileHandleForWriting.writeabilityHandler = { handle in
+                handle.write(input)
+                try? handle.close()
+                handle.writeabilityHandler = nil
+            }
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             process.terminationHandler = { _ in continuation.resume() }
             do { try process.run() } catch {

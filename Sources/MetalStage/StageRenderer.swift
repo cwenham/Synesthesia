@@ -433,6 +433,7 @@ struct TileInstance {
         flash = tile.flash
         shape = tile.shape.rawValue
         flags = (tile.isHovered ? 1 : 0) | (tile.isSelected ? 2 : 0) | (tile.isDimmed ? 4 : 0) | (tile.isGhost ? 8 : 0)
+            | (tile.isGated ? 16 : 0) | (tile.isDenying ? 32 : 0)
         self.depth = Float(depth)
     }
 }

@@ -304,6 +304,12 @@ struct HoverCard: View {
         if let graph {
             Text("\((graph.span.file as NSString).lastPathComponent), line \(graph.span.startLine)").font(.caption).foregroundStyle(.secondary)
         }
+        if let needs = graph?.permissions, !needs.isEmpty {
+            Label(module.role == .source || module.role == .inlet
+                  ? "Gated: the pipeline must hold \(Self.list(needs)) for it to start"
+                  : "Gated: a message needs \(Self.list(needs)) to reach it", systemImage: "lock.fill")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
         Divider()
         if module.isBeingEdited {
             Text("Being edited: its lines don't load yet, so this is how it was.").font(.caption).foregroundStyle(.secondary)
@@ -314,6 +320,19 @@ struct HoverCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             counts(of: module)
+            if module.counts.denied > 0 {
+                // Why, where it's shown: what the gate needs, and where each refusal's reasons are.
+                Text("Denied: \(module.counts.denied.formatted()) messages didn't hold \(Self.list(module.graph?.permissions ?? ["what it needs"])). Each became a PermissionDenied it emitted; add a probe to read why, one reason to a line.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    static func list(_ names: [String]) -> String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        default: names.dropLast().joined(separator: ", ") + " and " + names.last!
         }
     }
 
@@ -393,6 +412,7 @@ struct HoverCard: View {
             Row(name: "Filtered", count: c.filtered, rate: module.rate(.filtered)),
             Row(name: "Failed", count: c.failed, rate: module.rate(.failed)),
             Row(name: "Refused", count: c.refused, rate: module.rate(.refused)),
+            Row(name: "Denied", count: c.denied, rate: module.rate(.denied)),
             Row(name: "Dropped", count: c.dropped, rate: module.rate(.dropped)),
             Row(name: "Expired", count: c.expired, rate: module.rate(.expired)),
             Row(name: "Queued now", count: c.queued, rate: nil),

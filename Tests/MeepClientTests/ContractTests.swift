@@ -12,8 +12,66 @@ struct ContractTests {
 
     @Test func infoReads() throws {
         let info = try MeepJSON.decoder.decode(DaemonInfo.self, from: fixture("info"))
-        #expect(info.capabilities == ["observe", "inject", "control"])
+        #expect(info.permissions == ["meep.daemon.observe", "meep.daemon.inject", "meep.daemon.control"])
+        #expect(DaemonPermission.allCases.allSatisfy(info.holds))
+        #expect(info.client == "example, the daemon's own user")
         #expect(info.pipelines.contains("busy"))
+    }
+
+    /// Captured from Meep2 at fa6b467: a WriteLine with `@permission=ReadNotes`, under an Interval whose ticks hold
+    /// only the pipeline's own credential, so it refuses every one.
+    @Test func aGatedModuleSaysWhatItNeedsAndCountsWhatItDenied() throws {
+        let graph = try MeepJSON.decoder.decode(PipelineGraph.self, from: fixture("gated-graph"))
+        #expect(graph.modules[0].permissions == nil)
+        #expect(graph.modules[0].isGated == false)
+        #expect(graph.modules[1].permissions == ["ReadNotes"])
+        #expect(graph.modules[1].isGated)
+        let detail = try MeepJSON.decoder.decode(PipelineDetail.self, from: fixture("gated-detail"))
+        let gate = detail.modules[1].counts
+        #expect(gate.denied > 0)
+        // Each refusal is a PermissionDenied it emits, and none is received.
+        #expect(gate.emitted == gate.denied)
+        #expect(gate.received == 0)
+    }
+
+    @Test func aRefusalReadsOneReasonToEachPermission() throws {
+        let event = try MeepJSON.decoder.decode(TapEvent.self, from: fixture("tap-denied"))
+        let message = event.message
+        #expect(message.isError)
+        let refusal = try #require(message.refusal)
+        #expect(refusal.gate == "WriteLine #2")
+        #expect(refusal.needed == ["ReadNotes"])
+        #expect(refusal.reasons == ["Nothing on one of the lines of this message's family is a verified credential."])
+        #expect(refusal.summary == "WriteLine #2 needs ReadNotes")
+        // The pipeline's own verification heads every family, made by Meep2, not a module.
+        let top = try #require(message.fam?.last)
+        #expect(top.type == "VerifiedMessage")
+        #expect(top.isFromModule == false)
+        #expect(top.maker == "the pipeline's own credential")
+        #expect(message.fam?.first?.isFromModule == true)
+    }
+
+    @Test func aScopedPermissionReadsWithItsScope() throws {
+        let message = TappedMessage(
+            type: "PermissionDenied", id: "1", created: Date(),
+            content: ["Gate": "Save #3", "Needed": [["Name": "meep.files.write", "Scope": "~/notes/**"]], "Reasons": ["It isn't held."]]
+        )
+        #expect(message.refusal?.needed == ["meep.files.write:~/notes/**"])
+    }
+
+    @Test func denialsReadFromASubscriptionInTheirPlace() {
+        let order = CountOrder.standard
+        #expect(order.modules.last == "denied")
+        #expect(order.totals.suffix(4) == ["denied", "sourced", "bytesReceived", "bytesSent"])
+        let (stats, _) = ModuleStats.zero.applying([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], order: order.modules)
+        #expect(stats.refused == 12)
+        #expect(stats.denied == 13)
+    }
+
+    @Test func aDaemonFromBeforePermissionsIsRefusedSayingWhy() {
+        let message = DaemonConnection.tooOld(version: "1.0.0")
+        #expect(message.contains("older than Meep2's permissions"))
+        #expect(message.contains("meep 1.0.0"))
     }
 
     @Test func pipelinesRead() throws {

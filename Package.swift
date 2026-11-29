@@ -10,6 +10,7 @@ let package = Package(
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .library(name: "Transport", targets: ["Transport"]),
+        .library(name: "Credentials", targets: ["Credentials"]),
         .library(name: "MeepClient", targets: ["MeepClient"]),
         .library(name: "FlowKit", targets: ["FlowKit"]),
         .library(name: "ContinuumKit", targets: ["ContinuumKit"]),
@@ -25,15 +26,18 @@ let package = Package(
         .executable(name: "synesthesia-mcp", targets: ["SynesthesiaMCPBridge"]),
     ],
     targets: [
-        // Byte streams over Unix sockets (and later TCP with TLS and tunnels), and WebSockets on top of them.
+        // Byte streams over Unix sockets, TCP with TLS and tunnels, and WebSockets on top of them.
         .target(name: "Transport"),
+        // Meep credentials (OpenSSH certificates) and signing with their keys: in this process, through ssh-agent, or in
+        // the Secure Enclave, for the signatures a daemon's clients send (Meep2's docs/clients.md).
+        .target(name: "Credentials"),
         // The Meep daemon's API: its contracts, and one WebSocket carrying every request and stream.
-        .target(name: "MeepClient", dependencies: ["Transport"]),
+        .target(name: "MeepClient", dependencies: ["Transport", "Credentials"]),
         // Rates from cumulative counts, handling-time histograms and the subscription planner; later history and the
         // playout clock.
         .target(name: "FlowKit"),
         // The Continuum: hosts, pipelines and modules, their addresses, and keeping them up to date.
-        .target(name: "ContinuumKit", dependencies: ["MeepClient", "FlowKit", "Transport"]),
+        .target(name: "ContinuumKit", dependencies: ["MeepClient", "FlowKit", "Transport", "Credentials"]),
         // Pretend hosts, for tests and for building the host and mesh levels without real machines.
         .target(name: "Simulation", dependencies: ["MeepClient"]),
         // meep lsp: the Language Server Protocol, with Meep's additions (the graph, keys shared with the daemon, the
@@ -55,9 +59,9 @@ let package = Package(
         // client and tool loop the sidebar uses.
         .target(name: "Assistant", dependencies: ["ContinuumKit", "Stage", "FlowKit", "MeepClient", "Transport", "CodeEditing", "LanguageClient"]),
         // SwiftUI shared by the Mac and iPad apps, the Claude sidebar among it.
-        .target(name: "SynesthesiaUI", dependencies: ["ContinuumKit", "Stage", "CodeEditing", "LanguageClient", "MeepClient", "FlowKit", "Transport", "Assistant"]),
+        .target(name: "SynesthesiaUI", dependencies: ["Credentials", "ContinuumKit", "Stage", "CodeEditing", "LanguageClient", "MeepClient", "FlowKit", "Transport", "Assistant"]),
         // The Mac app: its windows, menus and the hosts it starts with.
-        .executableTarget(name: "SynesthesiaMac", dependencies: ["SynesthesiaUI", "ContinuumKit", "MeepClient", "Simulation", "Stage", "MetalStage", "Assistant", "Transport", "CodeEditing", "LanguageClient"]),
+        .executableTarget(name: "SynesthesiaMac", dependencies: ["Credentials", "SynesthesiaUI", "ContinuumKit", "MeepClient", "Simulation", "Stage", "MetalStage", "Assistant", "Transport", "CodeEditing", "LanguageClient"]),
         // synesthesia-mcp, in the app bundle: joins an MCP client's standard input and output to the app's socket.
         .executableTarget(name: "SynesthesiaMCPBridge", dependencies: ["Transport"]),
 
@@ -65,15 +69,16 @@ let package = Package(
         .target(name: "TestSupport", path: "Tests/TestSupport"),
 
         .testTarget(name: "TransportTests", dependencies: ["Transport"]),
+        .testTarget(name: "CredentialsTests", dependencies: ["Credentials"], resources: [.copy("Fixtures")]),
         .testTarget(name: "LanguageClientTests", dependencies: ["LanguageClient", "Transport", "MeepClient"], resources: [.copy("Fixtures")]),
         .testTarget(name: "CodeEditingTests", dependencies: ["TestSupport", "CodeEditing", "LanguageClient", "ContinuumKit", "Simulation", "MeepClient", "Transport", "FlowKit"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "MeepClientTests", dependencies: ["MeepClient"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "MeepClientTests", dependencies: ["MeepClient", "Credentials", "Transport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "FlowKitTests", dependencies: ["FlowKit"]),
-        .testTarget(name: "ContinuumKitTests", dependencies: ["TestSupport", "ContinuumKit", "Simulation", "MeepClient", "FlowKit", "Transport"]),
+        .testTarget(name: "ContinuumKitTests", dependencies: ["TestSupport", "Credentials", "ContinuumKit", "Simulation", "MeepClient", "FlowKit", "Transport"]),
         .testTarget(name: "LayoutKitTests", dependencies: ["LayoutKit"]),
         .testTarget(name: "StageTests", dependencies: ["TestSupport", "Stage", "ContinuumKit", "Simulation", "MeepClient"]),
         .testTarget(name: "MetalStageTests", dependencies: ["TestSupport", "MetalStage", "Stage", "ContinuumKit", "Simulation", "MeepClient"]),
         .testTarget(name: "AssistantTests", dependencies: ["TestSupport", "Assistant", "ContinuumKit", "Simulation", "Stage", "Transport", "MeepClient", "CodeEditing", "LanguageClient"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "SynesthesiaUITests", dependencies: ["TestSupport", "SynesthesiaUI", "Stage", "ContinuumKit", "Simulation", "MeepClient", "LanguageClient", "CodeEditing", "Assistant"]),
+        .testTarget(name: "SynesthesiaUITests", dependencies: ["TestSupport", "Credentials", "Transport", "SynesthesiaUI", "Stage", "ContinuumKit", "Simulation", "MeepClient", "LanguageClient", "CodeEditing", "Assistant"]),
     ]
 )

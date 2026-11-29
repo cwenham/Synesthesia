@@ -1,0 +1,136 @@
+#if os(macOS)
+import AppKit
+import Credentials
+import Foundation
+import MeepClient
+import SwiftUI
+import Testing
+import Transport
+@testable import ContinuumKit
+@testable import SynesthesiaUI
+
+/// The credential settings, drawn in a window off screen as AppKit draws forms. With `SYNESTHESIA_SNAPSHOTS` set to a
+/// folder, each state is saved there as a PNG.
+@MainActor
+struct CredentialViewsTests {
+    /// The throwaway credential CredentialsTests uses, from a test authority nothing trusts.
+    static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("CredentialsTests/Fixtures")
+    static let credential = CredentialChoice(
+        certificate: fixtures.appendingPathComponent("tester-cert.pub").path, key: .file(fixtures.appendingPathComponent("tester").path)
+    )
+
+    final class Manager: HostManaging {
+        var kept: CredentialChoice?
+        init(_ kept: CredentialChoice?) { self.kept = kept }
+        func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {}
+        func removeHost(_ host: MeepHost) {}
+        func budgetChanged(_ host: MeepHost) {}
+        func credential(for host: MeepHost) -> CredentialChoice? { kept }
+        func setConnection(of host: MeepHost, credential: CredentialChoice?, https: HTTPSTarget?) { kept = credential }
+    }
+
+    private func host(_ kind: MeepHost.Kind, status: MeepHost.Status) -> MeepHost {
+        let host = Continuum().add(host: "lab", title: "Lab", kind: kind)
+        host.status = status
+        return host
+    }
+
+    /// Draws `view` in a window, waits for its checks, and returns its height, saving it as `name` when asked.
+    private func draw(_ view: some View, name: String) async throws -> CGFloat {
+        let controller = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(controller.view.fittingSize)
+        controller.view.layoutSubtreeIfNeeded()
+        // The credential's check runs off the main actor.
+        for _ in 0..<50 { try await Task.sleep(for: .milliseconds(20)) }
+        controller.view.layoutSubtreeIfNeeded()
+        let size = controller.view.fittingSize
+        if let folder = ProcessInfo.processInfo.environment["SYNESTHESIA_SNAPSHOTS"] {
+            window.setContentSize(size)
+            controller.view.layoutSubtreeIfNeeded()
+            if let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) {
+                controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+            }
+        }
+        window.close()
+        return size.height
+    }
+
+    /// Sized for the tallest state (the user's notes): the sheet is the same height whether it presents a credential
+    /// or not, and whatever the daemon last said.
+    @Test func theCredentialSheetKeepsItsHeightWhateverItShows() async throws {
+        let refused = host(.local(socketPath: "/tmp/x"), status: .refused("The daemon refused tester's credential. The request's credential didn't verify.\nUnknownAuthority: tester's credential was issued by SHA256:gcyB…, which this machine doesn't trust to issue credentials."))
+        let own = try await draw(HostCredentialSheet(host: host(.local(socketPath: "/tmp/x"), status: .connecting), manager: Manager(nil)), name: "credential-own-user")
+        let presenting = try await draw(HostCredentialSheet(host: refused, manager: Manager(Self.credential)), name: "credential-refused")
+        #expect(abs(own - presenting) < 1, "\(own) against \(presenting)")
+        // Auto and Manual share one space, sized for the taller, so a TLS host's sheet, on either tab, is the same height too.
+        let tlsHost = host(.https(HTTPSTarget(address: "https://strawberry.local:17480")), status: .connecting)
+        let manual = try await draw(HostCredentialSheet(host: tlsHost, manager: Manager(Self.credential)), name: "credential-tls-manual")
+        let auto = try await draw(HostCredentialSheet(host: tlsHost, manager: Manager(nil)), name: "credential-tls-auto")
+        #expect(abs(manual - presenting) < 1)
+        #expect(abs(auto - presenting) < 1)
+    }
+
+    @Test func addingAHostIsTheSameHeightThroughSSHOrOverTLS() async throws {
+        let height = try await draw(AddHostForm(manager: Manager(nil)), name: "add-host")
+        #expect(height <= 640)
+        // It can give way to a small window, its fields scrolling, so its buttons stay in sight.
+        let least = NSHostingController(rootView: AddHostForm(manager: Manager(nil))).sizeThatFits(in: CGSize(width: 540, height: 0))
+        #expect(least.height <= 360)
+    }
+
+    @Test func aDraftKeepsWhatsChosenAndFindsTheKeyBesideTheCredential() {
+        var draft = CredentialDraft(Self.credential)
+        #expect(draft.presents)
+        #expect(draft.choice == Self.credential)
+        draft.keyFile = ""
+        // `meep daemon client` puts the key beside its -cert.pub.
+        #expect(draft.choice?.key == .file(Self.fixtures.appendingPathComponent("tester").path))
+        draft.kind = .agent
+        #expect(draft.choice?.key == .agent(socket: nil))
+        draft.presents = false
+        #expect(draft.choice == nil)
+        #expect(draft.isComplete)
+    }
+
+    @Test func aPKCS12FileIsKeptAsAFileAndAKeychainCertificateByItsFingerprint() {
+        var draft = HTTPSDraft(HTTPSTarget(address: "https://pi.local:7380", clientCertificate: "ab12", clientCertificateName: "Me"))
+        #expect(!draft.usesFile)
+        #expect(draft.target?.clientCertificate == "ab12")
+        draft.clientCertificate = HTTPSDraft.fromFile
+        draft.clientCertificateFile = "~/me.p12"
+        #expect(draft.target?.clientCertificate == nil)
+        #expect(draft.target?.clientCertificateFile == "~/me.p12")
+        #expect(HTTPSDraft(draft.target).usesFile)
+    }
+
+    @Test func autoAsksForWhatTheCredentialShouldHold() {
+        var auto = AutoDraft(SSHTarget(destination: "pi@lab", meepCommand: "MEEP_HOME=~/m meep"))
+        #expect(auto.permissions == [.observe])
+        auto.control = true
+        #expect(auto.permissions == [.observe, .control])
+        #expect(auto.target()?.meepCommand == "MEEP_HOME=~/m meep")
+        auto.destination = " "
+        #expect(auto.target() == nil)
+    }
+
+    @Test func aCredentialIsCheckedBeforeItsPresented() async {
+        guard case .read(let summary) = await CredentialCheck.of(CredentialDraft(Self.credential)) else {
+            Issue.record("It wasn't read.")
+            return
+        }
+        #expect(summary.keyID == "tester")
+        #expect(summary.keyFound)
+        var other = CredentialDraft(Self.credential)
+        other.keyFile = Self.fixtures.appendingPathComponent("tester-p256").path
+        guard case .read(let mismatched) = await CredentialCheck.of(other) else {
+            Issue.record("It wasn't read.")
+            return
+        }
+        #expect(!mismatched.keyFound)
+        #expect(mismatched.key?.contains("another key") == true)
+    }
+}
+#endif

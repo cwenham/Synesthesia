@@ -144,7 +144,7 @@ struct Tile {
     float2 halfSize;
     float flash;
     int shape;
-    int flags;          // 1 hovered, 2 selected, 4 dimmed, 8 ghost
+    int flags;          // 1 hovered, 2 selected, 4 dimmed, 8 ghost, 16 gated, 32 denying
     float depth;
 };
 
@@ -246,6 +246,23 @@ float sdBody(float2 p, int shape, float2 h, float depth, constant TileLook& look
 }
 
 float fill(float d, float px) { return clamp(0.5 - d / px, 0.0, 1.0); }
+
+/// A padlock `s` high, centred on the origin: a rounded body, and a shackle of a ring's top half and two legs.
+float sdLock(float2 p, float s) {
+    float body = sdRoundBox(p - float2(0, 0.22 * s), float2(0.42 * s, 0.28 * s), 0.07 * s);
+    float2 q = p - float2(0, -0.08 * s);
+    float r = 0.24 * s;
+    float shackle = q.y <= 0 ? abs(length(q) - r) : length(float2(abs(abs(q.x) - r), max(q.y - 0.1 * s, 0.0)));
+    return min(body, shackle - 0.065 * s);
+}
+
+/// Where a lock sits on a tile's face: its middle, or a triangle's, which is a third of the way from its wide side.
+float2 lockCentre(int shape, float2 h) {
+    if (shape == 2) return float2(0, -h.y / 3);
+    if (shape == 3) return float2(-h.x / 3, 0);
+    if (shape == 4) return float2(h.x / 3, 0);
+    return float2(0);
+}
 float stroke(float d, float width, float px) { return clamp(0.5 - (abs(d) - width * 0.5) / px, 0.0, 1.0); }
 
 fragment float4 tile_shadow_fragment(TileOut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
@@ -309,6 +326,15 @@ fragment float4 tile_fragment(TileOut in [[stage_in]], constant Uniforms& u [[bu
     result = over(result, premultiply(faceColor, fill(face, px)));
     result = over(result, premultiply(color, look.bevelOpacity * stroke(face + look.bevelInset, line * 0.6, px)));
     result = over(result, premultiply(color, stroke(face, selectedLine, px)));
+    // A gated module's lock, in its colour, or the error colour while it's refusing; left out when too small to read.
+    if ((t.flags & 16) != 0) {
+        float size = min(t.halfSize.x, t.halfSize.y) * (t.shape == 0 || t.shape == 1 ? 0.8 : 0.55);
+        if (size / px > 9.0) {
+            float3 lockColor = (t.flags & 32) != 0 ? look.flashColor.rgb : t.color.rgb;
+            float lock = sdLock(in.local - lockCentre(t.shape, t.halfSize), size);
+            result = over(result, premultiply(lockColor, 0.85 * fill(lock, px) * fill(face, px)));
+        }
+    }
     return result;
 }
 

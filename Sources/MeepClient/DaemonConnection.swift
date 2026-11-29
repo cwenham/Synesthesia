@@ -1,3 +1,4 @@
+import Credentials
 import Foundation
 import Transport
 
@@ -22,23 +23,68 @@ public actor DaemonConnection: HostLink {
         return (home as NSString).appendingPathComponent("daemon/meep.sock")
     }
 
-    /// Connects to the daemon listening on the Unix socket at `socketPath`.
-    public static func connect(socketPath: String = defaultSocketPath) async throws -> DaemonConnection {
+    /// Connects to the daemon listening on the Unix socket at `socketPath`, as the daemon's own user, or presenting
+    /// `identity`'s credential.
+    public static func connect(socketPath: String = defaultSocketPath, as identity: ClientIdentity? = nil) async throws -> DaemonConnection {
         let stream = try await UnixSocketStream.connect(path: socketPath)
         do {
-            return try await open(over: stream)
+            return try await open(over: stream, as: identity)
         } catch {
             stream.close()
             throw error
         }
     }
 
-    /// Opens the API's WebSocket over a stream already connected to a daemon, however it got there.
-    public static func open(over stream: any ByteStream) async throws -> DaemonConnection {
-        let socket = try await WebSocket.connect(over: stream, path: "/ws")
+    /// Connects to a daemon's `listen` address (`https://host:port`), over TLS, presenting `identity`'s credential, as
+    /// a daemon on another machine needs.
+    public static func connect(to address: URL, tls: TLSSettings, as identity: ClientIdentity?) async throws -> DaemonConnection {
+        guard address.scheme?.lowercased() == "https", let host = address.host(percentEncoded: false) else {
+            throw HostError.unreadable("\(address.absoluteString) isn't a daemon's address: it should be https://host:port.")
+        }
+        let port = address.port ?? 443
+        let stream = try await TLSStream.connect(host: host, port: port, settings: tls)
+        do {
+            return try await open(over: stream, authority: port == 443 ? host : "\(host):\(port)", as: identity)
+        } catch TransportError.protocolViolation(let reason) where reason.contains("closed during") {
+            // Under TLS 1.3 a server checks a client certificate after the client thinks the handshake is done, so
+            // turning one away (or the lack of one) looks like a connection closed straight after it opened.
+            stream.close()
+            throw TransportError.failed(tls.identity == nil
+                ? "\(host):\(port) closed the connection as soon as it opened, as a daemon does that needs a client certificate. Choose one."
+                : "\(host):\(port) closed the connection as soon as it opened: it likely doesn't accept the client certificate. Its trust store's roots/ must hold the certificate's authority.")
+        } catch {
+            stream.close()
+            throw error
+        }
+    }
+
+    /// Opens the API's WebSocket over a stream already connected to a daemon, however it got there. With an
+    /// identity, the upgrade presents its credential and is signed (Meep2's `docs/clients.md`), and everything sent
+    /// over the socket is then the credential's; without, the daemon takes the client as its own user, which only it
+    /// is on its socket. `authority` is the `Host` it's sent to: `localhost` over a socket.
+    public static func open(over stream: any ByteStream, authority: String = "localhost", as identity: ClientIdentity? = nil) async throws -> DaemonConnection {
+        let headers = try await identity?.headers(for: SignedRequest(method: "GET", authority: authority, path: "/ws")) ?? [:]
+        let socket: WebSocket
+        do {
+            socket = try await WebSocket.connect(over: stream, host: authority, path: "/ws", headers: headers)
+        } catch TransportError.refused(let status, let body) {
+            throw refusal(status: status, body: body, presented: identity?.credential)
+        }
         let connection = DaemonConnection(socket: socket)
         await connection.startReading()
         return connection
+    }
+
+    /// Why the daemon wouldn't open its WebSocket, from its answer: a 401's failures one to a line, or a 403's reason.
+    static func refusal(status: Int, body: String, presented credential: Credential?) -> HostError {
+        let problem = try? MeepJSON.decoder.decode(Problem.self, from: Data(body.utf8))
+        let said = problem?.error ?? (body.isEmpty ? "It answered with status \(status)." : body)
+        let message = switch (status, credential) {
+        case (401, let credential?): "The daemon refused \(credential.keyID)'s credential. \(said)"
+        case (401, nil), (403, nil): "The daemon needs a credential from Synesthesia, as it isn't the daemon's own user here. \(said)"
+        default: said
+        }
+        return .refused(status: status, message: message, details: problem?.details ?? [])
     }
 
     private init(socket: WebSocket) {
@@ -57,7 +103,8 @@ public actor DaemonConnection: HostLink {
                         if let json = try? CBOR.json(from: data) { self.dispatch(json) }
                     }
                 }
-                self.fail(.disconnected("The daemon closed the connection."))
+                let reason = await socket.closeReason
+                self.fail(.disconnected(reason.map { "The daemon closed the connection: \($0)" } ?? "The daemon closed the connection."))
             } catch {
                 self.fail(.disconnected("The connection to the daemon failed: \(error.localizedDescription)"))
             }
@@ -229,7 +276,21 @@ public actor DaemonConnection: HostLink {
     // MARK: HostLink
 
     public func info() async throws -> DaemonInfo {
-        try await required(request("GET", "/", as: DaemonInfo.self), "/")
+        let answer = try await required(request("GET", "/", as: JSONValue.self), "/")
+        if answer["permissions"] == nil, answer["capabilities"] != nil {
+            throw HostError.unreadable(Self.tooOld(version: answer["version"]?.string))
+        }
+        do {
+            return try MeepJSON.decoder.decode(DaemonInfo.self, from: Data(answer.text().utf8))
+        } catch {
+            throw HostError.unreadable("The daemon's answer to / couldn't be read: \(error)")
+        }
+    }
+
+    /// Why a daemon from before Meep2's permissions (phase 7, fa6b467) is refused: it answers `capabilities` and
+    /// tokens rather than `permissions` and credentials.
+    static func tooOld(version: String?) -> String {
+        "This daemon\(version.map { " (meep \($0))" } ?? "") is older than Meep2's permissions: it speaks of capabilities and tokens, not credentials. Update Meep on its machine to fa6b467 or later."
     }
 
     public func pipelines() async throws -> [PipelineSummary] {

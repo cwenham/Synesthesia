@@ -223,6 +223,18 @@ Written 21 November 2026 while building Synesthesia's step 10, against Meep2's `
 >
 > If design questions come up, ask them in the numbered style of the design rounds, continuing from 230. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
 
+## 10. What a daemon's TLS listener is, for setting it up through SSH
+
+Written 29 November 2026 while bringing Synesthesia up to date with the permissions work (`docs/Design/meep2-security.md` there), against Meep2's `main` at fa6b467.
+
+> Synesthesia is the Swift app in `~/Projects/Synesthesia`. Its host settings have an Auto tab that sets a host up through SSH on the person's behalf: it asks the host's `meep trust issue` for a credential for Synesthesia's key, and `meep trust add-root` for its client certificate. For a daemon with `listen`, it then has to trust the daemon's certificate. Today it trusts the certificate the listener shows when first connected to, as SSH does a host key, because nothing over SSH says what the daemon's settings are without Synesthesia reading `daemon.meep` itself, which would mean parsing Meep's settings outside Meep.
+>
+> Add a command that says, for the daemon of this `MEEP_HOME`, what a client needs to reach it over TLS, as JSON: the `listen` addresses, `meep-names`, `client-certificate`, and the certificate it serves (PEM, with its chain if it has one), such as `meep daemon listener --json`. Then Synesthesia can check the certificate it's shown against the one the host says it serves, and fill in the address too.
+>
+> Separately, `meep trust issue` took 12 seconds on strawberry.local (a Raspberry Pi 4) from a self-contained linux-arm64 build, where `meep trust list` took 2: worth a look if it's more than start-up.
+>
+> If design questions come up, ask them in the numbered style of the design rounds. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
+
 ## A second daemon removes the running one's socket
 
 Found 21 November 2026 while building Synesthesia's step 8, against Meep2's `main` at a5de139. Not needed by any step; a bug to fix when convenient.

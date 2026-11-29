@@ -224,7 +224,7 @@ final class SimulatedSubscription: HostSubscription, @unchecked Sendable {
                     if isDue(DueItem(name, "modules", key), entry.modules[key] ?? entry.modules["*"]) {
                         let counts = pipeline.modules[index]
                         let array = [counts.received, counts.handled, counts.emitted, counts.passed, pipeline.busy[index], counts.queued,
-                                     counts.dropped, counts.filtered, counts.failed, counts.restarts, counts.expired, counts.refused]
+                                     counts.dropped, counts.filtered, counts.failed, counts.restarts, counts.expired, counts.refused, counts.denied]
                         if let delta = Self.delta(array, from: last.modules[name]?[key]) { modules[key] = delta }
                         last.modules[name, default: [:]][key] = array
                     }
@@ -371,6 +371,7 @@ final class SimulatedSubscription: HostSubscription, @unchecked Sendable {
                 totals["restarts", default: 0] += counts.restarts
                 totals["expired", default: 0] += counts.expired
                 totals["refused", default: 0] += counts.refused
+                totals["denied", default: 0] += counts.denied
                 if pipeline.spec.modules[index].from.isEmpty { totals["sourced", default: 0] += counts.emitted }
                 if let traffic = traffic(pipeline, index) {
                     totals["bytesReceived", default: 0] += traffic[0]

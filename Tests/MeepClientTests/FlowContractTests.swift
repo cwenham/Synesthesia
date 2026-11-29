@@ -42,7 +42,7 @@ struct FlowContractTests {
             Issue.record("Not a hello.")
             return
         }
-        #expect(hello.counts == .standard)
+        #expect(hello.counts == SubscriptionContractTests.beforeDenials, "a5de139 came before denied")
         #expect(hello.counts.arrivals == ["received", "sent", "bytesReceived", "bytesSent", "failed", "rejected"])
         #expect(hello.counts.destinations == CountOrder.places)
         #expect(hello.plan?["pipelines"]?["*"]?["arrivals"]?["*"] == "1s")

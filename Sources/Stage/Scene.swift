@@ -45,11 +45,17 @@ public struct StageTile: Sendable, Equatable {
     public var isDimmed: Bool
     /// Outlined with dashes and without depth: a module in the text that isn't running yet, or one being mended.
     public var isGhost: Bool
+    /// Gated (`@permission`, or what its verb requires): a lock is drawn on its face.
+    public var isGated: Bool
+    /// Refusing messages at its gate now: its lock is drawn in the error colour.
+    public var isDenying: Bool
 
     public init(
         id: String, shape: TileShape, frame: CGRect, color: StageColor, flash: Float = 0, isHovered: Bool = false,
-        isSelected: Bool = false, isDimmed: Bool = false, isGhost: Bool = false
+        isSelected: Bool = false, isDimmed: Bool = false, isGhost: Bool = false, isGated: Bool = false, isDenying: Bool = false
     ) {
+        self.isGated = isGated
+        self.isDenying = isDenying
         self.id = id
         self.shape = shape
         self.frame = frame

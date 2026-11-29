@@ -1,20 +1,27 @@
 import ContinuumKit
+import Credentials
 import FlowKit
 import MeepClient
 import Stage
 import SwiftUI
 import Transport
 
-/// What the app does to the list of hosts: adding one reached over SSH, removing one, and keeping a budget. The
-/// platform supplies it, since it knows how to start tunnels and where to keep hosts.
+/// What the app does to the list of hosts: adding one reached over SSH or TLS, removing one, keeping a budget, and
+/// choosing the credential each is shown. The platform supplies it, since it knows how to start tunnels and where to
+/// keep hosts.
 @MainActor
 public protocol HostManaging: AnyObject {
-    /// Adds a host on another machine, reached by forwarding its daemon's socket over SSH.
-    func addRemoteHost(title: String, target: SSHTarget, budget: Double?)
-    /// Stops following a host added with ``addRemoteHost(title:target:budget:)``.
+    /// Adds a host on another machine, presenting `credential` if one is given.
+    func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?)
+    /// Stops following a host added with ``addRemoteHost(title:reach:credential:budget:)``.
     func removeHost(_ host: MeepHost)
     /// Keeps a host's byte budget for next time.
     func budgetChanged(_ host: MeepHost)
+    /// The credential Synesthesia presents to a host, if any.
+    func credential(for host: MeepHost) -> CredentialChoice?
+    /// Keeps the credential to present to a host, and for one reached over TLS how to reach it, and connects again
+    /// with them.
+    func setConnection(of host: MeepHost, credential: CredentialChoice?, https: HTTPSTarget?)
 }
 
 extension EnvironmentValues {
@@ -43,7 +50,7 @@ public struct ContinuumView: View {
                         HostRow(host: host)
                             .tag(host.address)
                             .contextMenu {
-                                if case .remote = host.kind, let hostManaging {
+                                if host.isAdded, let hostManaging {
                                     Button("Remove \(host.title)") { hostManaging.removeHost(host) }
                                 }
                             }
@@ -61,7 +68,7 @@ public struct ContinuumView: View {
                     HStack {
                         Button { addingHost = true } label: { Label("Add Host…", systemImage: "plus") }
                             .buttonStyle(.borderless)
-                            .help("Follow a Meep daemon on another machine, through SSH")
+                            .help("Follow a Meep daemon on another machine, through SSH or over TLS")
                         Spacer()
                     }
                     .padding(8)
@@ -108,6 +115,8 @@ struct HostRow: View {
             Text(host.title).fontWeight(.semibold)
             if case .remote = host.kind {
                 Image(systemName: "network").font(.caption).foregroundStyle(.secondary).help("Reached through SSH")
+            } else if case .https = host.kind {
+                Image(systemName: "lock.shield").font(.caption).foregroundStyle(.secondary).help("Reached over TLS")
             }
             Spacer()
             if host.status == .connected {
@@ -152,6 +161,7 @@ struct StatusDot: View {
         case .connecting: .yellow
         case .connected: .green
         case .unreachable: .gray
+        case .refused: .red
         }
     }
 }
@@ -321,8 +331,13 @@ struct HostHeader: View {
             HStack(spacing: 16) {
                 HStack(spacing: 6) {
                     StatusDot(status: host.status)
-                    Text(host.statusText).foregroundStyle(.secondary).lineLimit(2).help(host.statusText)
+                    if case .refused = host.status {
+                        Text(host.statusText).foregroundStyle(.red).lineLimit(2).help(host.statusText)
+                    } else {
+                        Text(host.statusText).foregroundStyle(.secondary).lineLimit(2).help(host.statusText)
+                    }
                 }
+                HostAccess(host: host)
                 Text(host.kind.summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .help(host.route.map { "\(host.kind.summary): \($0)" } ?? host.kind.summary)
                 if let route = host.route, route.contains("relayed") {
@@ -453,8 +468,10 @@ struct PipelineHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             Breadcrumb(parts: ["Continuum", host?.title ?? pipeline.host, pipeline.name] + codeParts)
             if let host, !host.isReachable {
-                Label("\(host.title) can't be reached, so these are the counts from when it last could. \(host.statusText)",
-                      systemImage: "wifi.exclamationmark")
+                Label(host.status.isRefusal
+                      ? "\(host.title) refused Synesthesia's credential, so these are the counts from when it last let it in. \(host.statusText)"
+                      : "\(host.title) can't be reached, so these are the counts from when it last could. \(host.statusText)",
+                      systemImage: host.status.isRefusal ? "lock.trianglebadge.exclamationmark" : "wifi.exclamationmark")
                     .foregroundStyle(.orange)
             }
             HStack(spacing: 16) {
@@ -629,10 +646,17 @@ struct HostsTable: View {
     }
 }
 
-/// Adds a host on another machine, reached through SSH.
+/// Adds a host on another machine: through SSH, forwarding its daemon's socket, or over TLS to its `listen` address
+/// with a credential. Both kinds' fields are kept while switching, and the form is sized for the taller, TLS.
 struct AddHostForm: View {
+    enum Way: String, CaseIterable, Identifiable {
+        case ssh, tls
+        var id: String { rawValue }
+    }
+
     let manager: HostManaging
     @Environment(\.dismiss) private var dismiss
+    @State private var way = Way.ssh
     @State private var destination = ""
     @State private var title = ""
     @State private var port = ""
@@ -640,47 +664,144 @@ struct AddHostForm: View {
     @State private var command = "meep"
     @State private var budget = "64"
     @State private var options = ""
+    @State private var https = HTTPSDraft()
+    @State private var credential = CredentialDraft()
+    @State private var mode = SetupMode.auto
+    @State private var auto = AutoDraft()
+    @State private var setup = SetupRun()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add a Host").font(.headline)
-            Text("Synesthesia forwards the daemon's socket over SSH, so the daemon sees you as its own user. It can't type a password: the host needs a key that logs in without one.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Form {
-                TextField("SSH destination", text: $destination, prompt: Text("user@host, or a name from ~/.ssh/config"))
-                TextField("Name", text: $title, prompt: Text(destination.isEmpty ? "As it's shown" : shortName))
-                TextField("Port", text: $port, prompt: Text("22, or as ~/.ssh/config says"))
-                TextField("Daemon's socket", text: $socket, prompt: Text("Asked for with meep daemon socket"))
-                    .help("The daemon's socket on the host, in full. Left empty, Synesthesia runs meep daemon socket there to find it.")
-                TextField("meep there", text: $command)
-                    .help("How to run meep on the host, for meep daemon socket: its full path if a non-interactive shell there can't find it, with MEEP_HOME=… before it if the daemon has its own.")
-                TextField("Other ssh options", text: $options, prompt: Text("Such as -i ~/.ssh/lab -J gateway"))
-                    .help("Options for ssh that ~/.ssh/config doesn't give, such as a key or a jump host.")
-                TextField("Budget, KB/s", text: $budget)
-                    .help("The most the connection may carry a second. Synesthesia asks only for what's on screen, and slows down to stay under it.")
+            Picker("Reached", selection: $way) {
+                Text("Through SSH").tag(Way.ssh)
+                Text("Over TLS").tag(Way.tls)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(way == .ssh
+                        ? "Synesthesia forwards the daemon's socket over SSH, so the daemon sees you as the SSH user: its own, needing no credential, or another, which presents one. It can't type a password: the host needs a key that logs in without one."
+                        : "Synesthesia connects to the daemon's listen address over TLS, and presents a credential, which a daemon on another machine always needs. The daemon's owner makes one with meep daemon client, or issues one for your key with meep trust issue.")
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Picker("Setting up", selection: $mode) {
+                        Text("Auto").tag(SetupMode.auto)
+                        Text("Manual").tag(SetupMode.manual)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Auto: Synesthesia sets the host up through SSH. Manual: choose the credential, its key and the certificates yourself.")
+                    Form {
+                        TextField("Name", text: $title, prompt: Text(shortName.isEmpty ? "As it's shown" : shortName))
+                        if way == .ssh { sshFields } else { HTTPSFields(draft: $https, addressOnly: mode == .auto) }
+                        TextField("Budget, KB/s", text: $budget)
+                            .help("The most the connection may carry a second. Synesthesia asks only for what's on screen, and slows down to stay under it.")
+                        if mode == .auto {
+                            Section("Setting it up") {
+                                AutoFields(draft: $auto, sshGiven: way == .ssh)
+                                if way == .ssh {
+                                    Toggle("The SSH user isn't the daemon's own", isOn: $auto.needsCredential)
+                                        .help("Through SSH as the user the daemon runs as, no credential is needed. As anyone else, Synesthesia needs one.")
+                                }
+                                SetupLog(lines: setup.lines, problem: setup.problem, explanation: SetupLog.explanation(tls: way == .tls, host: hostTitle.isEmpty ? "the host" : hostTitle), running: setup.running)
+                            }
+                        } else {
+                            Section(way == .ssh ? "Credential, if the SSH user isn't the daemon's" : "Credential") {
+                                CredentialFields(draft: $credential, required: way == .tls)
+                            }
+                        }
+                    }
+                }
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add") {
-                    let target = SSHTarget(
-                        destination: destination.trimmingCharacters(in: .whitespaces), port: Int(port),
-                        remoteSocket: socket.isEmpty ? nil : socket, meepCommand: command.isEmpty ? "meep" : command,
-                        options: options.split(separator: " ").map(String.init)
-                    )
-                    manager.addRemoteHost(title: title.isEmpty ? shortName : title, target: target, budget: Double(budget).map { $0 * 1000 })
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(destination.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button(setup.running ? "Setting Up…" : "Add") { add() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canAdd || setup.running)
             }
         }
         .padding(20)
-        .frame(width: 480)
+        // Tall enough for TLS's fields without scrolling, but never taller than a small window: a sheet that is hides
+        // its buttons, so the fields scroll instead.
+        .frame(width: 540)
+        .frame(minHeight: 360, idealHeight: 640, maxHeight: 640)
     }
 
+    @ViewBuilder private var sshFields: some View {
+        TextField("SSH destination", text: $destination, prompt: Text("user@host, or a name from ~/.ssh/config"))
+        TextField("Port", text: $port, prompt: Text("22, or as ~/.ssh/config says"))
+        TextField("Daemon's socket", text: $socket, prompt: Text("Asked for with meep daemon socket"))
+            .help("The daemon's socket on the host, in full. Left empty, Synesthesia runs meep daemon socket there to find it.")
+        TextField("meep there", text: $command)
+            .help("How to run meep on the host, for meep daemon socket: its full path if a non-interactive shell there can't find it, with MEEP_HOME=… before it if the daemon has its own.")
+        TextField("Other ssh options", text: $options, prompt: Text("Such as -i ~/.ssh/lab -J gateway"))
+            .help("Options for ssh that ~/.ssh/config doesn't give, such as a key or a jump host.")
+    }
+
+    private var canAdd: Bool {
+        switch (way, mode) {
+        case (.ssh, .auto): return !destination.trimmed.isEmpty
+        case (.ssh, .manual): return !destination.trimmed.isEmpty && credential.isComplete
+        case (.tls, .auto): return https.target != nil && auto.target() != nil
+        case (.tls, .manual): return https.target != nil && CredentialDraft(draftPresenting: credential).choice != nil
+        }
+    }
+
+    private var sshTarget: SSHTarget {
+        SSHTarget(
+            destination: destination.trimmed, port: Int(port), remoteSocket: socket.isEmpty ? nil : socket,
+            meepCommand: command.isEmpty ? "meep" : command, options: options.split(separator: " ").map(String.init)
+        )
+    }
+
+    private var hostTitle: String { title.isEmpty ? shortName : title }
+
+    private func add() {
+        if mode == .auto {
+            addSettingUp()
+            return
+        }
+        guard (try? https.keepPassphrase()) != nil else { return }
+        switch way {
+        case .ssh:
+            manager.addRemoteHost(title: hostTitle, reach: .ssh(sshTarget), credential: credential.choice, budget: kilobytes)
+        case .tls:
+            guard let target = https.target else { return }
+            manager.addRemoteHost(title: hostTitle, reach: .https(target), credential: CredentialDraft(draftPresenting: credential).choice, budget: kilobytes)
+        }
+        dismiss()
+    }
+
+    /// Sets the host up through SSH, when there's anything to set up, and adds it once that's done.
+    private func addSettingUp() {
+        if way == .ssh, !auto.needsCredential {
+            manager.addRemoteHost(title: hostTitle, reach: .ssh(sshTarget), credential: nil, budget: kilobytes)
+            dismiss()
+            return
+        }
+        #if os(macOS)
+        guard let through = way == .ssh ? sshTarget : auto.target() else { return }
+        let job = HostSetup(hostName: HostStore.name(for: hostTitle, taken: []), ssh: through, permissions: auto.permissions, tls: way == .tls ? https.target : nil)
+        Task {
+            guard let outcome = await setup.run(job) else { return }
+            let reach: HostStore.Reach = outcome.https.map { .https($0) } ?? .ssh(sshTarget)
+            manager.addRemoteHost(title: hostTitle, reach: reach, credential: outcome.credential, budget: kilobytes)
+            dismiss()
+        }
+        #endif
+    }
+
+    private var kilobytes: Double? { Double(budget).map { $0 * 1000 } }
+
     private var shortName: String {
-        let host = destination.split(separator: "@").last.map(String.init) ?? destination
+        let host: String
+        switch way {
+        case .ssh: host = destination.split(separator: "@").last.map(String.init) ?? destination
+        case .tls: host = https.target?.url?.host() ?? ""
+        }
         return host.split(separator: ".").first.map(String.init) ?? host
     }
 }
@@ -699,6 +820,10 @@ struct ModuleTable: View {
                         .foregroundStyle(.tint)
                         .help(module.role?.rawValue ?? "role not known yet")
                     Text(module.label)
+                    if let needs = module.permissions, !needs.isEmpty {
+                        Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                            .help("Gated: needs \(needs.joined(separator: ", "))")
+                    }
                 }
                 .help(module.inflections.isEmpty ? module.verb : "\(module.verb): \(module.inflections.joined(separator: ", "))")
             }
@@ -730,6 +855,11 @@ struct ModuleTable: View {
                 TableColumn("Failed") { (module: MeepModule) in Count(value: module.counts.failed, alert: true) }
                     .width(min: 50, ideal: 72)
                 TableColumn("Dropped") { (module: MeepModule) in Count(value: module.counts.dropped, alert: true) }
+                    .width(min: 50, ideal: 72)
+                TableColumn("Denied") { (module: MeepModule) in
+                    Count(value: module.counts.denied, alert: true)
+                        .help(module.counts.denied > 0 ? "Refused at its gate for want of \((module.permissions ?? []).joined(separator: ", ")); add a probe to read each refusal's reasons" : "Refused at its gate: none")
+                }
                     .width(min: 50, ideal: 72)
                 TableColumn("Queued") { (module: MeepModule) in Count(value: module.counts.queued) }
                     .width(min: 50, ideal: 72)
@@ -797,6 +927,15 @@ extension MeepHost {
         case .connecting: "Connecting…"
         case .connected: info.map { "Connected to Meep \($0.version)" } ?? "Connected"
         case .unreachable(let reason): reason
+        case .refused(let reason): reason
+        }
+    }
+
+    /// Whether the person added it, so it can be removed.
+    var isAdded: Bool {
+        switch kind {
+        case .remote, .https: true
+        case .local, .simulated: false
         }
     }
 }

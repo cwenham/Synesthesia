@@ -148,7 +148,11 @@ public enum ContinuumTools {
                             return .object(item)
                         }),
                     ]
-                    if let info = host.info { entry["meepVersion"] = .string(info.version) }
+                    if let info = host.info {
+                        entry["meepVersion"] = .string(info.version)
+                        if let client = info.client { entry["connectedAs"] = .string(client) }
+                        entry["mayDo"] = .array(DaemonPermission.allCases.filter(info.holds).map { .string($0.shortName) })
+                    }
                     entry["reachedBy"] = .string(host.route.map { "\(host.kind.summary), \($0)" } ?? host.kind.summary)
                     if let identity = host.identity {
                         entry["id"] = .string(identity.id)
@@ -551,7 +555,7 @@ public enum ContinuumTools {
     static func injectMessage(_ viewer: Viewer) -> Tool {
         Tool(
             name: "inject_message", title: "Offer a message to send into a module",
-            description: "Opens the app's composer with a message to send into a module, as text or JSON, with the path it would take lit on the canvas and any modules that send outside the pipeline named. Nothing is sent unless the person sends it; waits for them, up to the timeout. A message sent into a module goes on as if it came from upstream (into a source, as if it had made it). JSON becomes a JsonMessage. Needs the daemon's inject capability.",
+            description: "Opens the app's composer with a message to send into a module, as text or JSON, with the path it would take lit on the canvas and any modules that send outside the pipeline named. Nothing is sent unless the person sends it; waits for them, up to the timeout. A message sent into a module goes on as if it came from upstream (into a source, as if it had made it). JSON becomes a JsonMessage. Needs meep.daemon.inject; the message holds what Synesthesia's credential holds (as the daemon's own user, what the pipeline holds), so a gated module on its way may refuse it.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -668,6 +672,10 @@ public enum ContinuumTools {
             ]
             if let name = module.name { entry["name"] = .string(name) }
             if let role = module.role { entry["role"] = .string(role.rawValue) }
+            if let needs = module.permissions, !needs.isEmpty {
+                // What a message must hold to reach it; what it refuses is counted as denied, each a PermissionDenied it emits.
+                entry["needs"] = .array(needs.map { .string($0) })
+            }
             if module.inflections != [module.verb], !module.inflections.isEmpty { entry["inflections"] = .array(module.inflections.map { .string($0) }) }
             if let written {
                 if !written.parameters.isEmpty { entry["parameters"] = .array(written.parameters.map { .string($0.text) }) }
@@ -1116,6 +1124,7 @@ extension MeepHost {
         case .connecting: "connecting"
         case .connected: "connected"
         case .unreachable(let reason): "can't be reached: \(reason)"
+        case .refused(let reason): "refused Synesthesia: \(reason)"
         }
     }
 }

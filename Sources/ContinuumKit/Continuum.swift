@@ -51,6 +51,8 @@ public final class MeepHost: Identifiable {
         case local(socketPath: String)
         /// A daemon on another machine, through its socket forwarded over SSH.
         case remote(SSHTarget)
+        /// A daemon on another machine at its `listen` address, over TLS, with a credential (Meep2 phase 7).
+        case https(HTTPSTarget)
         /// A pretend host from the Simulation package.
         case simulated
 
@@ -58,7 +60,7 @@ public final class MeepHost: Identifiable {
         public var usualBudget: Double {
             switch self {
             case .local: 1_000_000
-            case .remote: 64_000
+            case .remote, .https: 64_000
             case .simulated: 256_000
             }
         }
@@ -68,6 +70,7 @@ public final class MeepHost: Identifiable {
             switch self {
             case .local(let socket): "this Mac, at \(socket)"
             case .remote(let target): "SSH to \(target.description)"
+            case .https(let target): "TLS to \(target.address)"
             case .simulated: "simulated"
             }
         }
@@ -78,6 +81,14 @@ public final class MeepHost: Identifiable {
         case connected
         /// It can't be reached, and why; Synesthesia keeps trying.
         case unreachable(String)
+        /// It answered, but refused the credential Synesthesia presented, or needs one; why, with the daemon's
+        /// reasons one to a line. Synesthesia tries again now and then, and whenever the credential is changed.
+        case refused(String)
+
+        /// Whether the host turned Synesthesia away.
+        public var isRefusal: Bool {
+            if case .refused = self { true } else { false }
+        }
     }
 
     /// The name in its addresses, such as `local`.
@@ -151,7 +162,7 @@ public final class MeepHost: Identifiable {
     /// Failures and refusals a second, over all its pipelines.
     public var errorRate: Double {
         guard isReachable else { return 0 }
-        if !totals.isEmpty { return totals.rate("failed") + totals.rate("refused") }
+        if !totals.isEmpty { return totals.rate("failed") + totals.rate("refused") + totals.rate("denied") }
         return pipelines.reduce(0) { $0 + $1.errorRate }
     }
 
@@ -269,8 +280,8 @@ public final class MeepPipeline: Identifiable {
     /// Failures and refusals a second.
     public var errorRate: Double {
         guard state.isLive else { return 0 }
-        if !totals.isEmpty { return totals.rate("failed") + totals.rate("refused") }
-        return modules.reduce(0) { $0 + $1.rates[.failed] + $1.rates[.refused] }
+        if !totals.isEmpty { return totals.rate("failed") + totals.rate("refused") + totals.rate("denied") }
+        return modules.reduce(0) { $0 + $1.rates[.failed] + $1.rates[.refused] + $1.rates[.denied] }
     }
 
     /// Messages waiting in its modules' buffers now.
@@ -467,6 +478,9 @@ public final class MeepModule: Identifiable {
     public internal(set) var inflections: [String] = []
     /// The plugin its verb comes from, by the name its pipeline gives it, or nil for one of Meep's own.
     public internal(set) var plugin: String?
+    /// What a message needs to reach it, from its graph: its `@permission`s, then what its verb requires. Nil when
+    /// it isn't gated.
+    public internal(set) var permissions: [String]?
     public internal(set) var counts = ModuleStats.zero
     public internal(set) var rates = RateSet()
     /// Microseconds spent handling messages since the pipeline started.
@@ -599,6 +613,7 @@ public final class MeepModule: Identifiable {
         role = graph.verbRole
         inflections = graph.inflections
         plugin = graph.plugin
+        permissions = graph.permissions
     }
 }
 
@@ -615,7 +630,7 @@ extension ModuleStats {
     public var byKind: [CountKind: Int64] {
         [
             .received: received, .handled: handled, .emitted: emitted, .passed: passed, .heldBack: heldBack,
-            .dropped: dropped, .filtered: filtered, .failed: failed, .expired: expired, .refused: refused,
+            .dropped: dropped, .filtered: filtered, .failed: failed, .expired: expired, .refused: refused, .denied: denied,
         ]
     }
 }

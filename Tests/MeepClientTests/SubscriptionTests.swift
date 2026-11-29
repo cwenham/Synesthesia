@@ -8,9 +8,18 @@ import Testing
 struct SubscriptionContractTests {
     /// The counts' order from Meep2 0c83a49, before arrivals and destinations.
     static var beforeFlows: CountOrder {
-        var order = CountOrder.standard
+        var order = beforeDenials
         order.arrivals = nil
         order.destinations = nil
+        return order
+    }
+
+    /// The counts' order before Meep2's phase 4 added `denied`, as the older fixtures have it. Counts are read by the
+    /// names `hello` gives, so these still read.
+    static var beforeDenials: CountOrder {
+        var order = CountOrder.standard
+        order.modules.removeAll { $0 == "denied" }
+        order.totals.removeAll { $0 == "denied" }
         return order
     }
 

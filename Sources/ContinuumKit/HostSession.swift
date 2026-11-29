@@ -1,3 +1,4 @@
+import Credentials
 import FlowKit
 import Foundation
 import MeepClient
@@ -91,8 +92,8 @@ public final class HostSession {
 
     private func run() async {
         while !Task.isCancelled {
-            // A host that can't be reached keeps saying why while it's tried again, rather than flickering.
-            if case .unreachable = host.status {} else if host.status != .connected { host.status = .connecting }
+            // A host that can't be reached, or refused, keeps saying why while it's tried again, rather than flickering.
+            var wait = settings.retryAfter
             var link: (any HostLink)?
             do {
                 let opened = try await connect()
@@ -115,15 +116,34 @@ public final class HostSession {
             } catch is CancellationError {
                 break
             } catch {
-                host.status = .unreachable(error.localizedDescription)
+                if let refusal = Self.refusal(error) {
+                    // Trying again soon won't change a daemon's mind; changing the credential starts a new session.
+                    host.status = .refused(refusal)
+                    wait = settings.retryAfter * 5
+                } else {
+                    host.status = .unreachable(error.localizedDescription)
+                }
             }
             stopFollowing()
             host.link = nil
             for pipeline in host.pipelines { for module in pipeline.modules { module.placesFollowed = false } }
             await link?.close()
-            try? await Task.sleep(for: settings.retryAfter)
+            try? await Task.sleep(for: wait)
         }
         stopFollowing()
+    }
+
+    /// Why a host refused Synesthesia, if that's why it couldn't connect: the daemon's 401 or 403, with its reasons one
+    /// to a line, or the credential's key not signing.
+    static func refusal(_ error: any Error) -> String? {
+        switch error {
+        case HostError.refused(let status, let message, let details) where status == 401 || status == 403:
+            return ([message] + details).joined(separator: "\n")
+        case let error as CredentialError:
+            return "Synesthesia couldn't present its credential: \(error.localizedDescription)"
+        default:
+            return nil
+        }
     }
 
     // MARK: One subscription
