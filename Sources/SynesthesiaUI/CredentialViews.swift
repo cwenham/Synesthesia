@@ -371,7 +371,9 @@ struct HostCredentialSheet: View {
 
     @ViewBuilder private var autoPane: some View {
         if isLocal {
-            Text("This Mac's daemon takes Synesthesia as its own user, so nothing needs setting up. To reach another user's daemon here, choose its credential in Manual.")
+            Text(host.name != HostStore.localName
+                ? "To set \(host.title) up again for you, choose Edit in its menu in the sidebar. To choose its credential yourself, use Manual."
+                : "This Mac's daemon takes Synesthesia as its own user, so nothing needs setting up. To reach another user's daemon here, add it with Add Host's This Computer tab.")
                 .foregroundStyle(.secondary)
         } else {
             if isTLS { HTTPSFields(draft: $tls, addressOnly: true) }
@@ -517,6 +519,8 @@ struct HTTPSFields: View {
     @Binding var draft: HTTPSDraft
     /// Whether to show only the address, as when setting up automatically fills in the rest.
     var addressOnly = false
+    /// Whether to show the address, or only the rest, as when it's asked for above.
+    var showsAddress = true
     @State private var identities: [Certificates.Identity] = []
     @State private var picking: Picked?
 
@@ -526,8 +530,10 @@ struct HTTPSFields: View {
     }
 
     var body: some View {
-        TextField("Address", text: $draft.address, prompt: Text("https://host:7380, as the daemon's listen setting has it"))
-            .help("The daemon's listen address, with the name it's reached by, which must be one of its machine's names or in its meep-names setting.")
+        if showsAddress {
+            TextField("Address", text: $draft.address, prompt: Text("https://host:7380, as the daemon's listen setting has it"))
+                .help("The daemon's listen address, with the name it's reached by, which must be one of its machine's names or in its meep-names setting.")
+        }
         if !addressOnly {
             HStack {
                 TextField("Trust its certificate by", text: $draft.daemonCertificate, prompt: Text("A PEM file; empty for this Mac's roots"))
@@ -679,19 +685,31 @@ final class SetupRun {
     #if os(macOS)
     /// Sets the host up, returning what it gave, or nil when a step failed, saying why.
     func run(_ setup: HostSetup) async -> HostSetup.Outcome? {
+        await run { progress in try await setup.run(progress: progress) }
+    }
+
+    /// Sets a daemon on this Mac up, returning the credential to present (none for the person's own), or nil when a
+    /// step failed, saying why.
+    func run(_ setup: LocalSetup) async -> CredentialChoice?? {
+        await run { progress in try await setup.run(progress: progress) }
+    }
+    #endif
+
+    /// Does `work`, collecting what it says it's doing, and returns what it gave, or nil when it failed, saying why.
+    func run<Outcome>(_ work: (@escaping @Sendable (String) -> Void) async throws -> Outcome) async -> Outcome? {
         lines = []
         problem = nil
         running = true
         defer { running = false }
         do {
-            return try await setup.run { line in Task { @MainActor in self.lines.append(line) } }
+            return try await work { line in Task { @MainActor in self.lines.append(line) } }
         } catch {
+            // Lets the steps said so far arrive before the problem.
             try? await Task.sleep(for: .milliseconds(50))
             problem = error.localizedDescription
             return nil
         }
     }
-    #endif
 }
 
 /// Beside a host's status: who the daemon takes Synesthesia to be, what it may do, and the button for its credential.

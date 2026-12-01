@@ -210,8 +210,7 @@ final class AppModel: HostManaging {
         }
     }
 
-    /// Starts following this Mac's daemon, at `$MEEP_HOME/daemon/meep.sock` or `~/.meep/daemon/meep.sock`, and serving
-    /// MCP.
+    /// Starts following the hosts kept, this Mac's own daemon among them if the person chose it, and serving MCP.
     func start() {
         guard !started else { return }
         started = true
@@ -220,15 +219,18 @@ final class AppModel: HostManaging {
             MainActor.assumeIsolated { mcp.stop() }
             languageProcess.replace(with: nil)
         }
-        followLocal()
+        if store.followsLocal { followLocal() }
         for remote in store.remotes { followRemote(remote) }
     }
 
-    /// Follows this Mac's daemon, presenting the credential kept for it if there is one: none is needed as the
-    /// daemon's own user, but one is to reach another user's daemon here.
+    var hasHosts: Bool { !store.isEmpty }
+
+    /// Follows the person's own daemon on this Mac, at `$MEEP_HOME/daemon/meep.sock` or `~/.meep/daemon/meep.sock`, as
+    /// `local`, presenting the credential kept for it if there is one: none is needed as the daemon's own user.
     private func followLocal() {
         let socket = DaemonConnection.defaultSocketPath
-        let local = continuum.add(host: "local", title: "This Mac", kind: .local(socketPath: socket))
+        let local = continuum.add(host: HostStore.localName, title: store.localTitle ?? "This Mac", kind: .local(socketPath: socket))
+        local.title = store.localTitle ?? "This Mac"
         let credential = store.credentials[local.name]
         follow(local) { try await DaemonConnection.connect(socketPath: socket, as: credential?.identity()) }
     }
@@ -262,11 +264,13 @@ final class AppModel: HostManaging {
         let credential = store.credentials[remote.name]
         switch remote.reach {
         case .ssh(let target):
-            let host = continuum.add(host: remote.name, title: remote.title, kind: .remote(target))
-            host.budget = remote.budget
+            let host = place(remote, kind: .remote(target))
             follow(host, budget: remote.budget, connect: tunnelled(to: target, host: host, credential: credential))
+        case .socket(let path):
+            let host = place(remote, kind: .local(socketPath: path))
+            follow(host, budget: remote.budget) { try await DaemonConnection.connect(socketPath: path, as: credential?.identity()) }
         case .https(let target):
-            let host = continuum.add(host: remote.name, title: remote.title, kind: .https(target))
+            let host = place(remote, kind: .https(target))
             follow(host, budget: remote.budget) {
                 guard let url = target.url else { throw HostError.unreadable("\(target.address) isn't an https:// address.") }
                 guard let identity = try credential?.identity() else {
@@ -275,6 +279,15 @@ final class AppModel: HostManaging {
                 return try await DaemonConnection.connect(to: url, tls: try target.tls(), as: identity)
             }
         }
+    }
+
+    /// The host for what's kept, made or, when it's been edited, brought up to date in its place.
+    private func place(_ remote: HostStore.Remote, kind: MeepHost.Kind) -> MeepHost {
+        let host = continuum.add(host: remote.name, title: remote.title, kind: kind)
+        host.title = remote.title
+        host.kind = kind
+        host.budget = remote.budget
+        return host
     }
 
     /// Connects through a tunnel: ssh forwards the daemon's socket to one here, and the connection closes the tunnel
@@ -302,7 +315,19 @@ final class AppModel: HostManaging {
     }
 
     func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {
-        let taken = Set(continuum.hosts.map(\.name))
+        // The person's own daemon, at its usual socket, is `local`, whose addresses the tools and links know.
+        if reach == .socket(path: DaemonConnection.defaultSocketPath) {
+            store.followsLocal = true
+            store.localTitle = title == "This Mac" || title.isEmpty ? nil : title
+            store.credentials[HostStore.localName] = credential
+            try? store.save()
+            sessions.removeValue(forKey: HostStore.localName)?.stop()
+            followLocal()
+            workspace.selection = MeepAddress(host: HostStore.localName)
+            return
+        }
+        // `local` is kept for this Mac's own daemon, followed or not.
+        let taken = Set(continuum.hosts.map(\.name)).union([HostStore.localName])
         let remote = HostStore.Remote(name: HostStore.name(for: title, taken: taken), title: title, reach: reach, budget: budget)
         store.remotes.append(remote)
         store.credentials[remote.name] = credential
@@ -316,8 +341,28 @@ final class AppModel: HostManaging {
         continuum.remove(host: host.name)
         store.remotes.removeAll { $0.name == host.name }
         store.credentials.removeValue(forKey: host.name)
+        if host.name == HostStore.localName {
+            store.followsLocal = false
+            store.localTitle = nil
+            store.budgets.removeValue(forKey: host.name)
+        }
         try? store.save()
         if workspace.selection?.host == host.name { workspace.selection = nil }
+    }
+
+    func remote(for host: MeepHost) -> HostStore.Remote? {
+        store.remotes.first { $0.name == host.name }
+    }
+
+    func updateHost(_ host: MeepHost, title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {
+        guard let index = store.remotes.firstIndex(where: { $0.name == host.name }) else { return }
+        store.remotes[index].title = title
+        store.remotes[index].reach = reach
+        store.remotes[index].budget = budget
+        store.credentials[host.name] = credential
+        try? store.save()
+        sessions.removeValue(forKey: host.name)?.stop()
+        followRemote(store.remotes[index])
     }
 
     func credential(for host: MeepHost) -> CredentialChoice? {
@@ -332,9 +377,8 @@ final class AppModel: HostManaging {
         // A new session with the new settings; the host keeps its place, and is made again if how it's reached changed.
         sessions.removeValue(forKey: host.name)?.stop()
         if let index {
-            if https != nil { continuum.remove(host: host.name) }
             followRemote(store.remotes[index])
-        } else if host.name == "local" {
+        } else if host.name == HostStore.localName {
             followLocal()
         }
     }

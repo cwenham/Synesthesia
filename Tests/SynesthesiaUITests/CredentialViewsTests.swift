@@ -25,7 +25,14 @@ struct CredentialViewsTests {
         init(_ kept: CredentialChoice?) { self.kept = kept }
         func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {}
         func removeHost(_ host: MeepHost) {}
+        var remote: HostStore.Remote?
+        func remote(for host: MeepHost) -> HostStore.Remote? { remote }
+        func updateHost(_ host: MeepHost, title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?) {
+            remote = HostStore.Remote(name: host.name, title: title, reach: reach, budget: budget)
+            kept = credential
+        }
         func budgetChanged(_ host: MeepHost) {}
+        var hasHosts: Bool { remote != nil }
         func credential(for host: MeepHost) -> CredentialChoice? { kept }
         func setConnection(of host: MeepHost, credential: CredentialChoice?, https: HTTPSTarget?) { kept = credential }
     }
@@ -79,6 +86,25 @@ struct CredentialViewsTests {
         // It can give way to a small window, its fields scrolling, so its buttons stay in sight.
         let least = NSHostingController(rootView: AddHostForm(manager: Manager(nil))).sizeThatFits(in: CGSize(width: 540, height: 0))
         #expect(least.height <= 360)
+    }
+
+    /// This Computer, Through SSH and Over TLS share one space, and editing a host is the same sheet.
+    @Test func thisComputersTabIsTheSameSheetAndOpensWhenADaemonIsFound() async throws {
+        let meeps = LocalDaemon(user: "meep", meepHome: "/Users/meep/.meep", executable: "/usr/local/lib/meep/meep", arguments: ["--socket-group", "meep"], service: "system/io.github.cwenham.meep")
+        let found = LocalDaemonCheck(daemon: meeps, socket: .shared(group: "meep"), group: "meep", isMember: false, credentials: [Self.credential])
+        let local = try await draw(AddHostForm(manager: Manager(nil), found: [found]), name: "add-host-this-computer")
+        let ssh = try await draw(AddHostForm(manager: Manager(nil), found: []), name: "add-host-ssh")
+        // On the first run it opens on This Computer, saying what it found, even when that's nothing.
+        let first = try await draw(AddHostForm(manager: Manager(nil), startsOnThisComputer: true, found: []), name: "add-host-first-run")
+        #expect(abs(first - ssh) < 1)
+        #expect(abs(local - ssh) < 1, "\(local) against \(ssh)")
+        #expect(AddHostForm.plan(found).contains("Put you in the group meep"))
+        #expect(AddHostForm.plan(found).contains("Try your credential"))
+        let manager = Manager(Self.credential)
+        let lab = host(.remote(SSHTarget(destination: "pi@lab", port: 2222)), status: .connected)
+        manager.remote = HostStore.Remote(name: "lab", title: "Lab", reach: .ssh(SSHTarget(destination: "pi@lab", port: 2222)), budget: 64_000)
+        let edited = try await draw(AddHostForm(manager: manager, editing: lab), name: "edit-host")
+        #expect(abs(edited - ssh) < 1)
     }
 
     @Test func aDraftKeepsWhatsChosenAndFindsTheKeyBesideTheCredential() {

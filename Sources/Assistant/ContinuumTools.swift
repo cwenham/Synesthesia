@@ -81,7 +81,8 @@ public enum ContinuumTools {
         Synesthesia shows Meep pipelines live: the hosts it follows (Meep daemons), their pipelines, and each \
         pipeline's modules and the links between them, with counts of the messages that go through. Everything \
         has an address: meep://<host>/<pipeline>/<module>, such as meep://local/orders/m3. A module is named by \
-        its key (m1, m2, …, which lasts through reloads), its name or its number. "local" is this Mac's daemon.
+        its key (m1, m2, …, which lasts through reloads), its name or its number. "local" is the person's own \
+        daemon on this Mac, when Synesthesia follows it; list_continuum names every host followed.
 
         Start with list_continuum. describe_pipeline gives a pipeline's modules, links and counts; watch_counts \
         measures them over a few seconds; read_pipeline_text gives its Meeplang, as the person is editing it if \

@@ -2,7 +2,7 @@ import Foundation
 
 /// Where something is in the Continuum: `meep://<host>/<pipeline>/<module>`, such as `meep://local/ticker/Fetch`.
 ///
-/// The host is the name Synesthesia knows it by ("local" for this Mac's daemon). The module is its key in the
+/// The host is the name Synesthesia knows it by ("local" for the person's own daemon on this Mac, when it's followed). The module is its key in the
 /// pipeline's graph, its name, or its number. The MCP server, the sidebar, links and the breadcrumb all use these.
 public struct MeepAddress: Hashable, Sendable, CustomStringConvertible, Codable {
     public var host: String

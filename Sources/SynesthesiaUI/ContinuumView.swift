@@ -6,7 +6,8 @@ import Stage
 import SwiftUI
 import Transport
 
-/// What the app does to the list of hosts: adding one reached over SSH or TLS, removing one, keeping a budget, and
+/// What the app does to the list of hosts: adding one reached over SSH, TLS or another socket on this Mac, editing or
+/// removing one, keeping a budget, and
 /// choosing the credential each is shown. The platform supplies it, since it knows how to start tunnels and where to
 /// keep hosts.
 @MainActor
@@ -15,6 +16,13 @@ public protocol HostManaging: AnyObject {
     func addRemoteHost(title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?)
     /// Stops following a host added with ``addRemoteHost(title:reach:credential:budget:)``.
     func removeHost(_ host: MeepHost)
+    /// What's kept for a host the person added, to edit it.
+    func remote(for host: MeepHost) -> HostStore.Remote?
+    /// Changes what a host the person added is called, how it's reached, its credential and its budget, keeping its
+    /// name, so its addresses stay the same, and connects again.
+    func updateHost(_ host: MeepHost, title: String, reach: HostStore.Reach, credential: CredentialChoice?, budget: Double?)
+    /// Whether any host is kept: none on the first run, when Add Host opens by itself.
+    var hasHosts: Bool { get }
     /// Keeps a host's byte budget for next time.
     func budgetChanged(_ host: MeepHost)
     /// The credential Synesthesia presents to a host, if any.
@@ -34,6 +42,15 @@ extension EnvironmentValues {
 public struct ContinuumView: View {
     @Bindable var workspace: Workspace
     @State private var addingHost = false
+    @State private var editingHost: MeepHost?
+    @State private var deletingHost: MeepHost?
+    /// Whether Add Host opens on This Computer, as on the first run.
+    @State private var startsOnThisComputer = false
+    @State private var askedForFirstHost = false
+    #if os(macOS)
+    /// Daemons on this Mac that aren't shown yet, offered under the hosts.
+    @State private var unfollowed: [LocalDaemonCheck] = []
+    #endif
     @Environment(\.hostManaging) private var hostManaging
     @Environment(\.claude) private var claude
     private var continuum: Continuum { workspace.continuum }
@@ -50,8 +67,12 @@ public struct ContinuumView: View {
                         HostRow(host: host)
                             .tag(host.address)
                             .contextMenu {
-                                if host.isAdded, let hostManaging {
-                                    Button("Remove \(host.title)") { hostManaging.removeHost(host) }
+                                if hostManaging != nil, host.kind != .simulated {
+                                    Button("Edit \(host.title)…") { editingHost = host }
+                                    if host.isAdded {
+                                        Divider()
+                                        Button("Delete \(host.title)…", role: .destructive) { deletingHost = host }
+                                    }
                                 }
                             }
                         ForEach(host.pipelines) { pipeline in
@@ -65,15 +86,30 @@ public struct ContinuumView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
             .safeAreaInset(edge: .bottom) {
                 if hostManaging != nil {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        #if os(macOS)
+                        // Another's daemon, whether it's running or not; the person's own only once it's running, so
+                        // deleting This Mac doesn't bring it back as a hint.
+                        if let found = unfollowed.first(where: { !$0.daemon.isOwn || $0.socket != .notRunning }) {
+                            Button { addingHost = true } label: {
+                                Label("\(found.daemon.title) is on this Mac", systemImage: "sparkle.magnifyingglass")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("A Meep daemon on this Mac that isn't shown here: \(found.summary) Click to add it.")
+                        }
+                        #endif
                         Button { addingHost = true } label: { Label("Add Host…", systemImage: "plus") }
                             .buttonStyle(.borderless)
-                            .help("Follow a Meep daemon on another machine, through SSH or over TLS")
-                        Spacer()
+                            .help("Follow another Meep daemon: on this Mac, on another machine through SSH, or over TLS")
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                 }
             }
+            #if os(macOS)
+            .task(id: followedSockets) { await lookForDaemons() }
+            #endif
         } detail: {
             ContinuumDetail(workspace: workspace)
                 .inspector(isPresented: claude == nil ? .constant(false) : $workspace.showsClaude) {
@@ -99,11 +135,64 @@ public struct ContinuumView: View {
                     if waiting != nil { workspace.showsClaude = true }
                 }
         }
-        .sheet(isPresented: $addingHost) {
-            if let hostManaging { AddHostForm(manager: hostManaging) }
+        .sheet(isPresented: $addingHost, onDismiss: { startsOnThisComputer = false }) {
+            if let hostManaging { addHostForm(manager: hostManaging) }
+        }
+        // With no hosts, as on the first run, Add Host opens by itself on This Computer, having looked for daemons here.
+        .task {
+            guard let hostManaging, !hostManaging.hasHosts, !askedForFirstHost else { return }
+            askedForFirstHost = true
+            #if os(macOS)
+            await lookForDaemons()
+            startsOnThisComputer = true
+            #endif
+            addingHost = true
+        }
+        .sheet(item: $editingHost) { host in
+            if let hostManaging {
+                // This Mac's own daemon has nothing to edit but its credential.
+                if hostManaging.remote(for: host) != nil {
+                    AddHostForm(manager: hostManaging, editing: host, followed: followedSockets)
+                } else {
+                    HostCredentialSheet(host: host, manager: hostManaging)
+                }
+            }
+        }
+        .confirmationDialog(
+            "Delete \(deletingHost?.title ?? "the host")?",
+            isPresented: Binding(get: { deletingHost != nil }, set: { if !$0 { deletingHost = nil } }),
+            presenting: deletingHost
+        ) { host in
+            Button("Delete", role: .destructive) { hostManaging?.removeHost(host) }
+        } message: { _ in
+            Text("Synesthesia stops showing it, and forgets how it's reached and the credential it presents. The daemon and its pipelines aren't touched, and you can add it again.")
         }
         .environment(\.workspace, workspace)
     }
+
+    /// The sockets of the daemons on this Mac already shown.
+    private var followedSockets: Set<String> {
+        Set(continuum.hosts.compactMap { host in
+            if case .local(let path) = host.kind { path } else { nil }
+        })
+    }
+
+    private func addHostForm(manager: HostManaging) -> AddHostForm {
+        #if os(macOS)
+        AddHostForm(manager: manager, followed: followedSockets, startsOnThisComputer: startsOnThisComputer, found: unfollowed)
+        #else
+        AddHostForm(manager: manager, followed: followedSockets)
+        #endif
+    }
+
+    #if os(macOS)
+    private func lookForDaemons() async {
+        let followed = followedSockets
+        unfollowed = await Task.detached {
+            LocalDaemons.find().filter { !followed.contains($0.socketPath) }.map { LocalDaemonCheck.of($0) }
+        }.value
+    }
+    #endif
 }
 
 struct HostRow: View {
@@ -646,166 +735,6 @@ struct HostsTable: View {
     }
 }
 
-/// Adds a host on another machine: through SSH, forwarding its daemon's socket, or over TLS to its `listen` address
-/// with a credential. Both kinds' fields are kept while switching, and the form is sized for the taller, TLS.
-struct AddHostForm: View {
-    enum Way: String, CaseIterable, Identifiable {
-        case ssh, tls
-        var id: String { rawValue }
-    }
-
-    let manager: HostManaging
-    @Environment(\.dismiss) private var dismiss
-    @State private var way = Way.ssh
-    @State private var destination = ""
-    @State private var title = ""
-    @State private var port = ""
-    @State private var socket = ""
-    @State private var command = "meep"
-    @State private var budget = "64"
-    @State private var options = ""
-    @State private var https = HTTPSDraft()
-    @State private var credential = CredentialDraft()
-    @State private var mode = SetupMode.auto
-    @State private var auto = AutoDraft()
-    @State private var setup = SetupRun()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Add a Host").font(.headline)
-            Picker("Reached", selection: $way) {
-                Text("Through SSH").tag(Way.ssh)
-                Text("Over TLS").tag(Way.tls)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(way == .ssh
-                        ? "Synesthesia forwards the daemon's socket over SSH, so the daemon sees you as the SSH user: its own, needing no credential, or another, which presents one. It can't type a password: the host needs a key that logs in without one."
-                        : "Synesthesia connects to the daemon's listen address over TLS, and presents a credential, which a daemon on another machine always needs. The daemon's owner makes one with meep daemon client, or issues one for your key with meep trust issue.")
-                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    Picker("Setting up", selection: $mode) {
-                        Text("Auto").tag(SetupMode.auto)
-                        Text("Manual").tag(SetupMode.manual)
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .help("Auto: Synesthesia sets the host up through SSH. Manual: choose the credential, its key and the certificates yourself.")
-                    Form {
-                        TextField("Name", text: $title, prompt: Text(shortName.isEmpty ? "As it's shown" : shortName))
-                        if way == .ssh { sshFields } else { HTTPSFields(draft: $https, addressOnly: mode == .auto) }
-                        TextField("Budget, KB/s", text: $budget)
-                            .help("The most the connection may carry a second. Synesthesia asks only for what's on screen, and slows down to stay under it.")
-                        if mode == .auto {
-                            Section("Setting it up") {
-                                AutoFields(draft: $auto, sshGiven: way == .ssh)
-                                if way == .ssh {
-                                    Toggle("The SSH user isn't the daemon's own", isOn: $auto.needsCredential)
-                                        .help("Through SSH as the user the daemon runs as, no credential is needed. As anyone else, Synesthesia needs one.")
-                                }
-                                SetupLog(lines: setup.lines, problem: setup.problem, explanation: SetupLog.explanation(tls: way == .tls, host: hostTitle.isEmpty ? "the host" : hostTitle), running: setup.running)
-                            }
-                        } else {
-                            Section(way == .ssh ? "Credential, if the SSH user isn't the daemon's" : "Credential") {
-                                CredentialFields(draft: $credential, required: way == .tls)
-                            }
-                        }
-                    }
-                }
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(setup.running ? "Setting Up…" : "Add") { add() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canAdd || setup.running)
-            }
-        }
-        .padding(20)
-        // Tall enough for TLS's fields without scrolling, but never taller than a small window: a sheet that is hides
-        // its buttons, so the fields scroll instead.
-        .frame(width: 540)
-        .frame(minHeight: 360, idealHeight: 640, maxHeight: 640)
-    }
-
-    @ViewBuilder private var sshFields: some View {
-        TextField("SSH destination", text: $destination, prompt: Text("user@host, or a name from ~/.ssh/config"))
-        TextField("Port", text: $port, prompt: Text("22, or as ~/.ssh/config says"))
-        TextField("Daemon's socket", text: $socket, prompt: Text("Asked for with meep daemon socket"))
-            .help("The daemon's socket on the host, in full. Left empty, Synesthesia runs meep daemon socket there to find it.")
-        TextField("meep there", text: $command)
-            .help("How to run meep on the host, for meep daemon socket: its full path if a non-interactive shell there can't find it, with MEEP_HOME=… before it if the daemon has its own.")
-        TextField("Other ssh options", text: $options, prompt: Text("Such as -i ~/.ssh/lab -J gateway"))
-            .help("Options for ssh that ~/.ssh/config doesn't give, such as a key or a jump host.")
-    }
-
-    private var canAdd: Bool {
-        switch (way, mode) {
-        case (.ssh, .auto): return !destination.trimmed.isEmpty
-        case (.ssh, .manual): return !destination.trimmed.isEmpty && credential.isComplete
-        case (.tls, .auto): return https.target != nil && auto.target() != nil
-        case (.tls, .manual): return https.target != nil && CredentialDraft(draftPresenting: credential).choice != nil
-        }
-    }
-
-    private var sshTarget: SSHTarget {
-        SSHTarget(
-            destination: destination.trimmed, port: Int(port), remoteSocket: socket.isEmpty ? nil : socket,
-            meepCommand: command.isEmpty ? "meep" : command, options: options.split(separator: " ").map(String.init)
-        )
-    }
-
-    private var hostTitle: String { title.isEmpty ? shortName : title }
-
-    private func add() {
-        if mode == .auto {
-            addSettingUp()
-            return
-        }
-        guard (try? https.keepPassphrase()) != nil else { return }
-        switch way {
-        case .ssh:
-            manager.addRemoteHost(title: hostTitle, reach: .ssh(sshTarget), credential: credential.choice, budget: kilobytes)
-        case .tls:
-            guard let target = https.target else { return }
-            manager.addRemoteHost(title: hostTitle, reach: .https(target), credential: CredentialDraft(draftPresenting: credential).choice, budget: kilobytes)
-        }
-        dismiss()
-    }
-
-    /// Sets the host up through SSH, when there's anything to set up, and adds it once that's done.
-    private func addSettingUp() {
-        if way == .ssh, !auto.needsCredential {
-            manager.addRemoteHost(title: hostTitle, reach: .ssh(sshTarget), credential: nil, budget: kilobytes)
-            dismiss()
-            return
-        }
-        #if os(macOS)
-        guard let through = way == .ssh ? sshTarget : auto.target() else { return }
-        let job = HostSetup(hostName: HostStore.name(for: hostTitle, taken: []), ssh: through, permissions: auto.permissions, tls: way == .tls ? https.target : nil)
-        Task {
-            guard let outcome = await setup.run(job) else { return }
-            let reach: HostStore.Reach = outcome.https.map { .https($0) } ?? .ssh(sshTarget)
-            manager.addRemoteHost(title: hostTitle, reach: reach, credential: outcome.credential, budget: kilobytes)
-            dismiss()
-        }
-        #endif
-    }
-
-    private var kilobytes: Double? { Double(budget).map { $0 * 1000 } }
-
-    private var shortName: String {
-        let host: String
-        switch way {
-        case .ssh: host = destination.split(separator: "@").last.map(String.init) ?? destination
-        case .tls: host = https.target?.url?.host() ?? ""
-        }
-        return host.split(separator: ".").first.map(String.init) ?? host
-    }
-}
-
 struct ModuleTable: View {
     let modules: [MeepModule]
     /// Whether the counts are current; rates are only shown while they are.
@@ -931,13 +860,9 @@ extension MeepHost {
         }
     }
 
-    /// Whether the person added it, so it can be removed.
-    var isAdded: Bool {
-        switch kind {
-        case .remote, .https: true
-        case .local, .simulated: false
-        }
-    }
+    /// Whether the person added it, so it can be deleted: anything but the simulated host, which View › Show
+    /// Simulated Host turns off.
+    var isAdded: Bool { kind != .simulated }
 }
 
 extension PipelineState {

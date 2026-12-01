@@ -186,6 +186,17 @@ struct HostStoreTests {
         #expect(old.remotes.first?.reach == .ssh(SSHTarget(destination: "me@lab")))
         #expect(old.credentials.isEmpty)
         #expect(HostStore.load(from: url.appendingPathExtension("missing")) == HostStore())
+        // Hosts kept before following this Mac's own daemon was a choice kept following it; a new store asks first.
+        #expect(old.followsLocal)
+        #expect(!HostStore().followsLocal)
+        #expect(HostStore().isEmpty)
+        #expect(!old.isEmpty)
+        var named = HostStore(followsLocal: true, localTitle: "Studio")
+        try named.save(to: url)
+        #expect(HostStore.load(from: url) == named)
+        named.followsLocal = false
+        try named.save(to: url)
+        #expect(HostStore.load(from: url).isEmpty)
         // A target written before ssh options were kept still reads.
         let older = #"{"destination": "me@lab"}"#
         #expect(try JSONDecoder().decode(SSHTarget.self, from: Data(older.utf8)) == SSHTarget(destination: "me@lab"))

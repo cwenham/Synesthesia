@@ -68,7 +68,7 @@ public final class MeepHost: Identifiable {
         /// How it's reached, for people.
         public var summary: String {
             switch self {
-            case .local(let socket): "this Mac, at \(socket)"
+            case .local(let socket): "this Mac, at \((socket as NSString).abbreviatingWithTildeInPath)"
             case .remote(let target): "SSH to \(target.description)"
             case .https(let target): "TLS to \(target.address)"
             case .simulated: "simulated"
@@ -95,7 +95,8 @@ public final class MeepHost: Identifiable {
     public let name: String
     /// What it's called on screen.
     public var title: String
-    public let kind: Kind
+    /// How it's reached, which editing the host can change.
+    public var kind: Kind
     public internal(set) var status: Status = .connecting
     public internal(set) var info: DaemonInfo?
     public internal(set) var pipelines: [MeepPipeline] = []
