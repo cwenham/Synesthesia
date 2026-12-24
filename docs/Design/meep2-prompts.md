@@ -243,6 +243,8 @@ Written 29 November 2026 while bringing Synesthesia up to date with the permissi
 
 ## 11. `meep://` in the flows
 
+**Done** in Meep2 a8d2e06 (24 December 2026), and taken up on `claude/daemon-groups`.
+
 Written 24 December 2026 while bringing Synesthesia up to date with Meep2 (`docs/Design/meep2-december.md` there), against Meep2's `main` at 5c3aa9d.
 
 > Synesthesia is the Swift app in `~/Projects/Synesthesia`. It draws the flows between hosts from what the daemon's subscription gives: `sending` for declared flows, and `arrivals`, `destinations` and `bytes` for observed ones (your report `docs/Design/Chat/flows.md`).

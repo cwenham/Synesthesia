@@ -68,6 +68,28 @@ struct HoverCardTests {
         save(try #require(render(HoverCard(hit: .tile("m3"), stage: stage))), as: "card-trust")
     }
 
+    @Test func aGroupsCardsSayWhoRunsWhat() async throws {
+        let fixture = try await FollowedGroup()
+        defer { fixture.stop() }
+        await fixture.group.setBehind("oak", by: 3)
+        await fixture.group.cutOff("elm")
+        try await fixture.waitUntil { continuum in
+            continuum.groups.first?.pipeline("orders")?.copy(onHost: "oak")?.behind == 3 && continuum.host("elm")?.standing(of: "orders")?.isTroubled == true
+        }
+        let ash = try #require(fixture.continuum.host("ash")), elm = try #require(fixture.continuum.host("elm"))
+        save(try #require(render(HostCard(host: ash))), as: "card-group-host")
+        let running = try #require(ash.pipeline("orders")), cut = try #require(elm.pipeline("orders"))
+        save(try #require(render(PipelineCard(pipeline: running, host: ash))), as: "card-group-runs")
+        save(try #require(render(PipelineCard(pipeline: cut, host: elm))), as: "card-group-cut-off")
+        let oak = try #require(fixture.continuum.host("oak")?.pipeline("orders"))
+        #expect(oak.stateHelp(on: fixture.continuum.host("oak")) == "On standby: Ash runs it. This host is ready to take over, 3 changes to its state behind. Its counts stay at 0 here.")
+        let canvas = ContinuumStage(continuum: fixture.continuum)
+        canvas.show(nil, animated: false)
+        for step in 1..<4 { _ = canvas.frame(at: Double(step), viewSize: CGSize(width: 1200, height: 800)) }
+        let line = try #require(canvas.groupLinesOnScreen.first { $0.title == "Ash and Elm" })
+        save(try #require(render(GroupLineCard(line: line))), as: "card-group-line")
+    }
+
     private func stage(for name: String, pipelines: [PipelineSpec] = PipelineSpec.demo) async throws -> (PipelineStage, HostSession) {
         let continuum = Continuum()
         let host = continuum.add(host: "sim", kind: .simulated)

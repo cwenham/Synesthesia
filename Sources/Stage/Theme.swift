@@ -23,6 +23,8 @@ public struct Theme: Sendable, Equatable, Codable {
     public var continuum: ContinuumLook
     /// Flows between pipelines and hosts, and the boundary's endpoints.
     public var flows: FlowLook
+    /// Lines between the members of a Raft group, and between their copies of a pipeline.
+    public var groups: GroupLook
     /// Taps and their lines, whose colours say how tangled they are.
     public var taps: TapLook
     /// What's drawn where messages cross the pipeline's edge.
@@ -33,13 +35,14 @@ public struct Theme: Sendable, Equatable, Codable {
     public init(
         name: String, canvas: Canvas, starfield: Starfield, roles: Roles, colors: Colors, tiles: Tiles, wires: Wires,
         particles: Particles, labels: Labels, continuum: ContinuumLook = .standard, flows: FlowLook = .standard,
-        taps: TapLook = .standard, edges: EdgeLook = .standard, arrangement: LayeredLayout.Arrangement = .written
+        groups: GroupLook = .standard, taps: TapLook = .standard, edges: EdgeLook = .standard, arrangement: LayeredLayout.Arrangement = .written
     ) {
         self.arrangement = arrangement
         self.taps = taps
         self.edges = edges
         self.continuum = continuum
         self.flows = flows
+        self.groups = groups
         self.name = name
         self.canvas = canvas
         self.starfield = starfield
@@ -372,6 +375,27 @@ public struct FlowLook: Sendable, Equatable, Codable {
     public func width(for rate: Double) -> Float {
         min(widest, width + 1.1 * Float(log10(1 + max(rate, 0))))
     }
+}
+
+/// How a Raft group looks: what joins its members, and their copies of the pipelines they share. A colour of its own, and
+/// straight lines without arrowheads or particles, since they carry no messages. Dashed means standing by, as it means
+/// not yet seen for a flow; a line that's broken takes the errors' colour.
+public struct GroupLook: Sendable, Equatable, Codable {
+    /// From the leader to each member.
+    public var member: StageColor
+    /// Between a pipeline's copies, on standby or merged: quieter, since a group may share many.
+    public var copies: StageColor
+    /// Widths in pixels at 1×.
+    public var memberWidth: Float
+    public var copiesWidth: Float
+    /// The ring round the leader when hosts are drawn as nodes: how far out it is, in points, and its width.
+    public var ringGap: CGFloat
+    public var ringWidth: Float
+
+    public static let standard = GroupLook(
+        member: StageColor(hex: 0xC3A6FF, alpha: 0.75), copies: StageColor(hex: 0xC3A6FF, alpha: 0.5), memberWidth: 2.2, copiesWidth: 1.6,
+        ringGap: 6, ringWidth: 1.6
+    )
 }
 
 /// How Taps and their lines look, by the convention Meep2's drawings share (`docs/drawing-pipelines.md` there): the Taps

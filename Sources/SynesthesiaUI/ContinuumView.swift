@@ -76,7 +76,7 @@ public struct ContinuumView: View {
                                 }
                             }
                         ForEach(host.pipelines) { pipeline in
-                            PipelineRow(pipeline: pipeline, current: host.isReachable)
+                            PipelineRow(pipeline: pipeline, host: host)
                                 .tag(pipeline.address)
                                 .padding(.leading, 12)
                         }
@@ -202,6 +202,10 @@ struct HostRow: View {
         HStack(spacing: 6) {
             StatusDot(status: host.status)
             Text(host.title).fontWeight(.semibold)
+            if host.isReachable, let group = host.daemonGroup, group.leader?.host == host.name {
+                Image(systemName: "crown").font(.caption).foregroundStyle(.secondary)
+                    .help("Leads its group of \(group.members.count), so it runs the group's standby pipelines")
+            }
             if case .remote = host.kind {
                 Image(systemName: "network").font(.caption).foregroundStyle(.secondary).help("Reached through SSH")
             } else if case .https = host.kind {
@@ -218,14 +222,15 @@ struct HostRow: View {
 
 struct PipelineRow: View {
     let pipeline: MeepPipeline
-    /// Whether its host can be reached, so what's shown is current.
-    let current: Bool
+    let host: MeepHost
 
     var body: some View {
+        // Whether its host can be reached, so what's shown is current.
+        let current = host.isReachable
         HStack(spacing: 6) {
             Image(systemName: pipeline.state.symbol)
                 .foregroundStyle(current ? pipeline.state.tint : .secondary)
-                .help(current ? pipeline.stateHelp : "\(pipeline.state.rawValue) when last seen")
+                .help(current ? pipeline.stateHelp(on: host) : "\(pipeline.state.rawValue) when last seen")
             Text(pipeline.name)
                 .foregroundStyle(current ? .primary : .secondary)
             Spacer()
@@ -392,6 +397,9 @@ struct MeshHeader: View {
                     .help("Messages a second coming into every pipeline on every host from their sources")
                 Text("\(Format.cores(continuum.hosts.reduce(0) { $0 + $1.load })) cores handling").monospacedDigit().foregroundStyle(.secondary)
                     .help("Processor cores the pipelines on every host keep busy handling messages")
+                ForEach(canvas.groups) { group in
+                    Text(group.summary).foregroundStyle(.secondary).help(group.memberLines)
+                }
                 let map = canvas.flowMap
                 if !map.flows.isEmpty {
                     let seen = map.flows.filter(\.observed).count
@@ -440,6 +448,13 @@ struct HostHeader: View {
                     Text(identity.names.first ?? identity.id).help("The daemon's ID: \(identity.id)\nNames: \(identity.names.joined(separator: ", "))\nAddresses: \(identity.addresses.joined(separator: ", "))")
                 }
                 if host.isReachable {
+                    if let group = host.daemonGroup, let place = host.place(in: group) {
+                        Text(place.prefix(1).uppercased() + place.dropFirst())
+                            .foregroundStyle(group.leader == nil || group.member(onHost: host.name)?.contact?.isGood == false ? .orange : .secondary)
+                            .help(group.memberLines)
+                    } else if let problem = host.group?.problem {
+                        Text("Its group has stopped here").foregroundStyle(.orange).help(problem)
+                    }
                     Text("\(Format.rate(host.intake)) messages/s in").monospacedDigit()
                         .help("Messages a second coming into its pipelines from their sources")
                     if let headroom = host.headroom {
@@ -565,18 +580,21 @@ struct PipelineHeader: View {
             }
             HStack(spacing: 16) {
                 Label(pipeline.state.rawValue, systemImage: pipeline.state.symbol).foregroundStyle(pipeline.state.tint)
-                    .help(pipeline.stateHelp)
+                    .help(pipeline.stateHelp(on: host))
                 if let started = pipeline.started {
                     Text("Started \(started.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary)
                 }
                 if pipeline.restarts > 0 {
                     Text("Restarted \(pipeline.restarts)×").foregroundStyle(.orange)
                 }
-                if let reason = pipeline.reason {
+                if host?.isReachable == true, let standing = host?.standing(of: pipeline.name) {
+                    Text(standing.short.prefix(1).uppercased() + standing.short.dropFirst())
+                        .foregroundStyle(standing.isTroubled ? .orange : .secondary).lineLimit(2).help(standing.sentences)
+                } else if let reason = pipeline.reason {
                     Text(reason).foregroundStyle(.secondary).lineLimit(2).help(reason)
                 }
                 if host?.isReachable == true, pipeline.state.isLive {
-                    Text(PipelineSummaryLine(pipeline, current: true).line).monospacedDigit().foregroundStyle(.secondary)
+                    Text(PipelineSummaryLine(pipeline, current: true, standing: nil).line).monospacedDigit().foregroundStyle(.secondary)
                         .lineLimit(1).help("Messages a second in from its sources, its busiest module, failures, messages waiting and its median handling time")
                 }
                 Spacer()
@@ -657,7 +675,7 @@ struct HostPipelinesTable: View {
             TableColumn("State") { pipeline in
                 Label(pipeline.state.rawValue, systemImage: pipeline.state.symbol)
                     .foregroundStyle(host.isReachable ? pipeline.state.tint : .secondary)
-                    .help(pipeline.stateHelp)
+                    .help(pipeline.stateHelp(on: host))
             }
             TableColumn("In/s") { pipeline in Rate(value: host.isReachable ? pipeline.intake : nil) }
                 .width(min: 50, ideal: 64)
@@ -705,6 +723,11 @@ struct HostsTable: View {
                 Text(host.kind.summary).foregroundStyle(.secondary).help(host.kind.summary)
             }
             .width(min: 100, ideal: 200)
+            TableColumn("Group") { host in
+                let group = host.daemonGroup
+                Text(host.place(in: group) ?? "—").foregroundStyle(.secondary).help(group?.memberLines ?? "It isn't in a group of daemons")
+            }
+            .width(min: 60, ideal: 120)
             TableColumn("Pipelines") { host in Text("\(host.pipelines.count)").monospacedDigit() }
                 .width(min: 50, ideal: 64)
             TableColumn("In/s") { host in Rate(value: host.isReachable ? host.intake : nil) }
@@ -868,13 +891,28 @@ extension MeepHost {
 }
 
 extension MeepPipeline {
-    /// Its state in a sentence, with what the daemon says of it. A reason isn't always a problem: a merged pipeline's says
-    /// whom it merges with, and one on standby whom it follows.
-    var stateHelp: String {
+    /// Its state in a sentence, with where its group's other copies are, or else what the daemon says of it. A reason isn't
+    /// always a problem: a merged pipeline's says whom it merges with, and one on standby whom it follows.
+    func stateHelp(on host: MeepHost?) -> String {
+        if host?.isReachable == true, let standing = host?.standing(of: name) {
+            return state == .standby ? standing.sentences : "\(state.rawValue.capitalized)\n\(standing.sentences)"
+        }
         let meaning = state == .standby
             ? "On standby: another member of its group runs it, and this host is ready to take over. Its counts stay at 0 here."
             : state.rawValue.capitalized
         return [meaning, reason].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+extension DaemonGroup {
+    /// The group in a few words: `Group of 3, Ash leads`.
+    var summary: String {
+        "Group of \(members.count), " + (leader.map { "\($0.label) leads" } ?? "choosing a leader")
+    }
+
+    /// Each member on a line, with what it is and how it's in touch.
+    var memberLines: String {
+        members.map { "\($0.label)\($0.host == nil ? " (\($0.place), not followed here)" : ""): \($0.words)" }.joined(separator: "\n")
     }
 }
 

@@ -28,6 +28,30 @@ struct FlowCard: View {
     }
 }
 
+/// A line between two members of a group beside the pointer, or between their copies of a pipeline: what it joins, and
+/// whether they're in touch.
+struct GroupLineCard: View {
+    let line: GroupLine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(line.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+            Text(kind).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(line.sentences).font(.caption).foregroundStyle(line.isGood ? Color.secondary : .orange).fixedSize(horizontal: false, vertical: true)
+            Text("Double-click to see both.").font(.caption).foregroundStyle(.secondary)
+        }
+        .cardStyle()
+    }
+
+    private var kind: String {
+        switch line.kind {
+        case .member: "Members of a Raft group"
+        case .standby: "On standby: one runs it, and the other can take over"
+        case .merged: "Merged: they run it together"
+        }
+    }
+}
+
 /// The flows between two hosts drawn as nodes, added up.
 struct HostFlowCard: View {
     let from: String

@@ -173,6 +173,42 @@ struct FlowMapTests {
         #expect(!continuum.flowMap().boundary.contains { $0.places.contains("far.example.net:9100") }, "not outside")
     }
 
+    /// `Send "meep://…"` as Meep2 a8d2e06 declares and counts it at both ends.
+    @Test func messagesSentOverMeepAreOneFlowSeenFromBothEnds() throws {
+        let continuum = continuum()
+        let far = continuum.host("far")!
+        far.listens += [
+            ListenAddress(pipeline: "intake", module: "m5", label: "Frames", address: "meep://0.0.0.0:7380/Frames"),
+            ListenAddress(pipeline: "intake", module: "m6", label: "FramesToo", address: "meep://0.0.0.0:7380/FramesToo"),
+        ]
+        let local = continuum.host("local")!
+        let send = SendAddress(pipeline: "caller", module: "m13", label: "Pass", address: "meep://far.example.net/FramesToo", endpoint: "far.example.net:7380")
+        local.sends.append(send)
+        #expect(NetworkAddress.address(send.address)?.port == 7380)
+        // An inbox's name is the whole of it: Frames isn't the start of FramesToo.
+        #expect(continuum.listens(reachedBy: "far.example.net:7380", address: send.address, from: local).map(\.1.module) == ["m6"])
+        #expect(continuum.listens(reachedBy: "far.example.net:7380", address: "meep://far.example.net/Frames", from: local).map(\.1.module) == ["m5"])
+        #expect(continuum.listens(reachedBy: "far.example.net:7380", address: "\"meep://far.example.net/{msg.Inbox}\"", computed: true, from: local).count == 2)
+
+        count(continuum, "meep://local/caller/m13", .destinations, ["far.example.net:7380": [0, 3, 0, 300, 0, 0]], perSecond: [0, 10, 0, 900, 0, 0])
+        continuum.pipeline(at: MeepAddress("meep://local/caller")!)!.peers = ["far.example.net:7380": far.identity!.id]
+        count(continuum, "meep://far/intake/m6", .arrivals, ["meep://\(localID)/caller/m13": [3, 0, 300, 0, 0, 0]], perSecond: [10, 0, 900, 0, 0, 0])
+        let map = continuum.flowMap()
+        let flows = map.flows.filter { $0.from == MeepAddress("meep://local/caller/m13")! }
+        #expect(flows.map(\.to) == [MeepAddress("meep://far/intake/m6")!])
+        let flow = try #require(flows.first)
+        #expect(flow.observed && flow.declared && !flow.byAddress)
+        #expect(abs(flow.rate - 10) < 0.01, "counted once, not at each end")
+        #expect(!map.boundary.contains { $0.places.contains("far.example.net:7380") }, "not outside")
+
+        // With an inbox worked out for each message, the one that heard from it is the one it reached.
+        local.sends[local.sends.count - 1] = SendAddress(
+            pipeline: "caller", module: "m13", label: "Pass", address: "\"meep://far.example.net/{msg.Inbox}\"", computed: true, endpoint: "far.example.net:7380"
+        )
+        let observed = continuum.flowMap().flows.filter { $0.from == flow.from && $0.observed }
+        #expect(observed.map(\.to) == [flow.to])
+    }
+
     @Test func originsFromDaemonsNobodyFollowsAreAnotherMeep() throws {
         let continuum = continuum()
         let stranger = "7c3e9a1b-5d2f-4e8a-9b6c-0d1e2f3a4b5c"

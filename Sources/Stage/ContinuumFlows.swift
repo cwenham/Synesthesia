@@ -13,7 +13,7 @@ import MeepClient
 extension ContinuumStage {
     // MARK: Layout
 
-    /// The pairs of hosts that flows join, for the mesh's force layout: seen ones pull harder than declared ones. Only
+    /// The pairs of hosts that flows or a group join, for the mesh's force layout: seen flows pull harder than declared ones. Only
     /// which hosts and whether seen, not how busy, so the mesh moves only when what talks to what changes.
     func hostEdges() -> [ForceLayout.Edge] {
         var weights: [String: ForceLayout.Edge] = [:]
@@ -22,6 +22,7 @@ extension ContinuumStage {
             let weight: Double = flow.observed ? 2 : 1
             weights["\(a)>\(b)"] = ForceLayout.Edge(a, b, weight: max(weights["\(a)>\(b)"]?.weight ?? 0, weight))
         }
+        for (a, b) in groupEdges() where weights["\(a)>\(b)"] == nil { weights["\(a)>\(b)"] = ForceLayout.Edge(a, b, weight: 1) }
         return weights.keys.sorted().compactMap { weights[$0] }
     }
 
@@ -126,6 +127,10 @@ extension ContinuumStage {
             for end in [flow.from, flow.to] {
                 if let frame = frame(of: end.pipeline == nil ? end : end.parent) { area = area.union(frame) }
             }
+        } else if let line = groupLine(id) {
+            for end in [line.from, line.to] {
+                if let frame = frame(of: end) { area = area.union(frame) }
+            }
         }
         guard !area.isNull else { return }
         movedAt = time + 0.9
@@ -167,7 +172,6 @@ extension ContinuumStage {
     /// Flows between pipelines while hosts are plates, and between hosts while they're nodes, crossfading between the
     /// two as hosts do.
     func addFlows(plate: Float, tiles: Bool, screen: CGRect, elapsed: Double, into snapshot: inout StageSnapshot) {
-        drawnFlows = []
         let look = theme.flows
         if plate > 0.02 {
             for flow in flowMap.flows {
@@ -544,7 +548,8 @@ extension ContinuumStage {
     }
 
     /// The flows and endpoints on screen now, for describing the view.
-    public var flowsOnScreen: [String] { drawnFlows.map(\.id) }
+    public var flowsOnScreen: [String] { drawnFlows.map(\.id).filter { groupLine($0) == nil } }
+    public var groupLinesOnScreen: [GroupLine] { drawnFlows.compactMap { groupLine($0.id) } }
     public var endpointsOnScreen: [(id: String, frame: CGRect)] {
         drawnEndpoints.map { ($0.id, camera.viewRect($0.frame, in: viewSize)) }
     }

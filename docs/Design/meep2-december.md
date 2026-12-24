@@ -1,6 +1,6 @@
 # Following Meep2 from phase 7 to December
 
-Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. What's left is at the end, in the order I'd do it.
+Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. What's left is at the end, in the order I'd do it.
 
 ## The first round
 
@@ -48,25 +48,48 @@ The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code exte
 
 **Where it's still different from the convention:** an unnamed module is titled `Fetch #3`, as the daemon labels it, with `Fetch.HTTP` on the line below rather than in the title.
 
+## The third round: groups of daemons
+
+![Ash leads a group of four. Elm follows it and stands by for orders; Oak has been cut off, so its lines are dashed red](images/december-group.jpg)
+
+- **What's read:** each host's `GET /raft`, every 4 s while it's in a group and every 20 s while it isn't, and at once when the set of its standby pipelines changes. It has no subscription. A host that refuses it (404 from an older daemon, 403 without `meep.daemon.observe`) isn't asked again until it reconnects.
+- **Put together** in `DaemonGroup` from the hosts followed, since each member knows only part of it: the latest term wins, then a host that answers over one that doesn't, then the leader's own account.
+- **On the canvas,** lilac means a group.
+  - **Between hosts:** a solid line from the leader to each member.
+  - **Between pipelines:** a dashed line from the copy that runs to each that stands by, and a solid one between merged copies.
+  - **Dashed red** where two have lost touch.
+  - **Zoomed out,** the leader has a ring round it.
+  - These lines have no arrowheads or particles, so they don't look like messages. Pointing at one says what it is, and double-clicking shows both ends.
+- **In words:** a host's line says "leads its group of 3" or "follows Ash", and a pipeline's "standby for Ash", "merged with Elm" or "not following Ash". The cards give the rest: how far behind a copy is, and why one isn't ready to take over. The hosts list has a crown on the leader, and the mesh's table a Group column.
+- **Members that aren't followed** aren't drawn, but the cards name them and say they aren't followed here.
+- **Claude's tools:** `groups` in `list_continuum`, `group` in `describe_pipeline` and `groupLinesOnScreen` in `describe_view`.
+- **It only reads.** Moving leadership and changing members (`meep.daemon.control`) are left to `meep raft`.
+- **The simulated host** can be in a group (`SimulatedGroup`): lead, be cut off, fall behind.
+
+**`meep://` flows.** Meep2 now declares and counts them at both ends (prompt 11, a8d2e06), and the flow map took them nearly as it was. Two things were added: an address without a port means 7380, and an inbox's name must match whole, since `Frames` isn't the start of `FramesToo`. When a Send works its inbox out for each message, the Listen that has heard from it is the one it's drawn to.
+
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
 - **Against that build:** `LiveDaemonTests` and the live language server tests pass, apart from the test of flows between two daemons, which was skipped for want of a second one.
 - **The drawing convention:** `DrawingConventionTests` checks the colours, the arrows, the copies' marks, that no Tap's line runs through a tile or its label, that tiles are in the order they're written, and that a proposal clears the advice. `PipelineSpec.tangled` is a pipeline to see it on.
 
+- **Groups:** `GroupTests`, `ContinuumGroupsTests`, the renderer's and the cards' pictures and the tools' tests use the simulated group. `raft-leader.json` and `raft-follower.json` were captured from a real one.
+- **A real group:** `LiveGroupTests` followed three daemons on this Mac, with a pipeline on standby and one merged. After `meep raft lead` moved leadership, every host agreed within 2 s of the first saying so. After the leader was killed and the others chose another, within 5 s.
+- **A real `meep://` flow** between two daemons built at c4f5fe8 passes `LiveFlowTests` and `LiveFlowEvidenceTests`: one flow, declared and observed, named at both ends.
+
 ## Not checked
 
 - **In the app itself:** I looked at pictures of the canvas, the cards and the advice, but didn't open the app, so clicking the advice and changing the arrangement in Settings are untried.
 - **The drawing with a real daemon's pipeline:** it's been drawn only from the simulated host. The Taps and types of a captured graph are tested.
-- **A real standby pipeline:** it needs a group of daemons, so standby is tested only with the simulated host and a reply written from the hand-over.
-- **`meep://` and `Replay` against a real daemon:** tested with graphs made in the tests.
+- **Groups on separate machines, or in the app:** the real group was three daemons on one Mac, followed by the tests rather than the app. Witnesses and learners are tested only in the simulated group.
+- **Which module made a message** that came by `meep://` or `Replay`: tested with graphs made in the tests.
 
 ## What's left, in order
 
-1. **Groups of daemons** (`GET /raft`): the leader, voters and witnesses on the hosts, and who runs a standby pipeline.
-2. **Saved state and machines** (`/pipelines/{name}/state`, `/machines`), read-only at first. Issued credentials need `meep.state.read`, which the settings' Auto tab doesn't ask for yet.
-3. **Versions:** `2.0.N` now differs between builds, so the C# pane can say when another host's build isn't this Mac's.
-4. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
-5. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
+1. **Saved state and machines** (`/pipelines/{name}/state`, `/machines`), read-only at first. Issued credentials need `meep.state.read`, which the settings' Auto tab doesn't ask for yet.
+2. **Versions:** `2.0.N` now differs between builds, so the C# pane can say when another host's build isn't this Mac's.
+3. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
+4. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
 
-Two gaps are Meep2's to fill: prompts 11 and 12 in [meep2-prompts.md](meep2-prompts.md).
+One gap is Meep2's to fill: prompt 12 in [meep2-prompts.md](meep2-prompts.md). Prompt 11 is done.

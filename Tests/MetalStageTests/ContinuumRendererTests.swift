@@ -98,6 +98,33 @@ struct ContinuumRendererTests {
         #expect(canvas.focusedStage?.advice.count == 1)
     }
 
+    /// A Raft group: its leader joined to its members, and their copies of the pipelines they share, whole and with one cut off.
+    @Test func aGroupIsDrawn() async throws {
+        let renderer = try #require(StageRenderer())
+        let fixture = try await FollowedGroup()
+        defer { fixture.stop() }
+        let canvas = ContinuumStage(continuum: fixture.continuum)
+        func picture(_ name: String) async throws -> StageSnapshot {
+            let end = ProcessInfo.processInfo.systemUptime + 1.4
+            while ProcessInfo.processInfo.systemUptime < end {
+                _ = canvas.frame(at: ProcessInfo.processInfo.systemUptime, viewSize: size)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            let snapshot = canvas.frame(at: ProcessInfo.processInfo.systemUptime, viewSize: size)
+            StageRendererTests().save(try #require(renderer.image(of: snapshot, size: size)), as: name)
+            return snapshot
+        }
+        canvas.show(nil, animated: false)
+        let mesh = try await picture("group-mesh")
+        #expect(mesh.wires.contains { $0.id.hasPrefix("group:") } && mesh.wires.contains { $0.id.hasPrefix("copies:") })
+        await fixture.group.cutOff("oak")
+        try await fixture.waitUntil { $0.host("oak")?.standing(of: "orders")?.isTroubled == true && $0.groups.first?.member(onHost: "oak")?.contact?.isGood == false }
+        _ = try await picture("group-cut-off")
+        canvas.zoom(by: 0.2, at: CGPoint(x: size.width / 2, y: size.height / 2))
+        let nodes = try await picture("group-nodes")
+        #expect(nodes.regions.contains { $0.id == "leader:ash" })
+    }
+
     /// Flows between hosts and pipelines, and the boundary round the mesh: at the mesh's distance, with hosts as nodes,
     /// and at a host's.
     @Test func flowsAndTheBoundaryAreDrawn() async throws {

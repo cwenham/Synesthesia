@@ -41,6 +41,10 @@ public protocol HostLink: Sendable {
     /// what changed, until it's cancelled or the link closes. Daemons older than Meep2 0c83a49 refuse it.
     func subscribe(_ plan: SubscriptionPlan) async throws -> any HostSubscription
 
+    /// The Raft group its daemon is in, as it sees it now, with who runs the pipelines it shares. There's no
+    /// subscription to it, so ask every few seconds. Daemons from before groups answer 404.
+    func group() async throws -> GroupStatus
+
     /// Closes the link. Streams end, and waiting requests fail.
     func close() async
 }

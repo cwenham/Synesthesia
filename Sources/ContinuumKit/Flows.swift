@@ -17,7 +17,7 @@ public struct NetworkAddress: Sendable, Hashable {
         case other(String)
     }
 
-    /// `http`, `https`, `ws`, `wss` or `tcp`; nil for an endpoint, which says only where.
+    /// `http`, `https`, `ws`, `wss`, `tcp` or `meep`; nil for an endpoint, which says only where.
     public var scheme: String?
     /// In lower case, without an IPv6 address's brackets.
     public var host: String
@@ -62,7 +62,7 @@ public struct NetworkAddress: Sendable, Hashable {
         if partial, authorityEnd == rest.endIndex { return nil }
         let (host, explicitPort) = splitHostPort(String(rest[..<authorityEnd]))
         guard !host.isEmpty else { return nil }
-        let port = explicitPort ?? (scheme == "https" || scheme == "wss" ? 443 : scheme == "http" || scheme == "ws" ? 80 : nil)
+        let port = explicitPort ?? usualPort(of: scheme)
         var path: String?
         var pathIsPartial = false
         if scheme != "tcp" {
@@ -74,6 +74,16 @@ public struct NetworkAddress: Sendable, Hashable {
             pathIsPartial = partial && queryStart == nil
         }
         return NetworkAddress(scheme: scheme, host: host, port: port, path: path, pathIsPartial: pathIsPartial)
+    }
+
+    /// The port an address means when it gives none, as Meep2's `Peers.EndpointOf` has it.
+    private static func usualPort(of scheme: String) -> Int? {
+        switch scheme {
+        case "https", "wss": 443
+        case "http", "ws": 80
+        case "meep": 7380
+        default: nil
+        }
     }
 
     private static func splitHostPort(_ text: String) -> (String, Int?) {
@@ -361,11 +371,14 @@ final class FlowMapBuilder {
                 // so far, either starts the other.
                 var length = 0
                 if let listenPath = bound.path, let sentPath = sent?.path {
+                    // A meep:// path is an inbox's name, which is the whole of it or another inbox.
+                    let isInbox = bound.scheme == "meep"
                     let fits = sent?.pathIsPartial == true
-                        ? sentPath.hasPrefix(listenPath) || listenPath.hasPrefix(sentPath)
-                        : sentPath.hasPrefix(listenPath) || (sentPath + "/").hasPrefix(listenPath)
+                        ? (!isInbox && sentPath.hasPrefix(listenPath)) || listenPath.hasPrefix(sentPath)
+                        : isInbox ? sentPath == listenPath : sentPath.hasPrefix(listenPath) || (sentPath + "/").hasPrefix(listenPath)
                     guard fits else { continue }
-                    length = listenPath.count
+                    // One inbox fits no better than another, however long its name.
+                    length = isInbox ? 0 : listenPath.count
                 }
                 found.append((host, listen, length))
             }
@@ -415,10 +428,11 @@ final class FlowMapBuilder {
             return ("outside:\(name.lowercased())", name)
         }
 
-        // Observed: what each Listen received, and what each Fetch and Send sent.
-        for host in hosts {
+        // Observed: what each Listen received, then what each Fetch and Send sent. The Listens come first, since they say
+        // exactly which module a message came from, and a destination says only the host and port.
+        for (kind, host) in [PlaceKind.arrivals, .destinations].flatMap({ kind in hosts.map { (kind, $0) } }) {
             for pipeline in host.pipelines {
-                for module in pipeline.modules where !module.places.isEmpty {
+                for module in pipeline.modules where !module.places.isEmpty && module.placeKind == kind {
                     let address = pipeline.address.module(module.key)
                     // Counts no longer followed are as last seen: they say a place exists, but their rates mean nothing.
                     let current = module.placesFollowed && host.isReachable
@@ -482,9 +496,10 @@ final class FlowMapBuilder {
                                     link("meep:\(id)", kind: .otherMeep, name: "Another Meep (\(id.prefix(8)))", domain: "Meep", place: place, item)
                                     continue
                                 }
-                                let listen = listens(reachedBy: place, address: declared?.address, computed: declared?.isComputed ?? false, from: host)
-                                    .first { $0.0 === target }?.1
-                                to = listen.map { target.address.pipeline($0.pipeline).module($0.module) } ?? target.address
+                                let candidates = listens(reachedBy: place, address: declared?.address, computed: declared?.isComputed ?? false, from: host)
+                                    .filter { $0.0 === target }.map { target.address.pipeline($0.1.pipeline).module($0.1.module) }
+                                // Of several it could be, one that has heard from this module.
+                                to = candidates.first { flows["\(address) > \($0)"]?.observed == true } ?? candidates.first ?? target.address
                             } else if let (target, listen) = listens(reachedBy: place, address: declared?.address, computed: declared?.isComputed ?? false, from: host).first {
                                 // Not known as Meep, but a known host's Listen is bound there: over TCP, which carries
                                 // no origin, or before the first answer.

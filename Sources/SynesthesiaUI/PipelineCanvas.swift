@@ -119,6 +119,8 @@ struct ContinuumCanvas: View {
                 HostFlowCard(from: pair.from, to: pair.to, flows: pair.flows)
             } else if let flow = canvas.flowMap.flows.first(where: { $0.id == id }) {
                 FlowCard(flow: flow)
+            } else if let line = canvas.groupLine(id) {
+                GroupLineCard(line: line)
             } else if let (endpoint, _) = canvas.boundaryLink(id) {
                 EndpointCard(endpoint: endpoint)
             }
@@ -228,8 +230,11 @@ struct PipelineCard: View {
                     row("Handling", "p50 \(StageFormat.duration(median)), p99 \(StageFormat.duration(tail))")
                 }
             }
-            if host?.isReachable == true, pipeline.state == .standby {
-                Text(pipeline.stateHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if host?.isReachable == true, let standing = host?.standing(of: pipeline.name) {
+                Text(standing.sentences).font(.caption).foregroundStyle(standing.isTroubled ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if host?.isReachable == true, pipeline.state == .standby {
+                Text(pipeline.stateHelp(on: host)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if !current {
                 Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange)
             }
@@ -263,6 +268,11 @@ struct HostCard: View {
             }
             Divider()
             if host.isReachable {
+                if let group = host.daemonGroup {
+                    Text(group.summary)
+                    Text(group.memberLines).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 2) {
                     row("Pipelines", "\(host.pipelines.count)")
                     row("In from sources", Format.rate(host.intake) + "/s")
@@ -429,7 +439,7 @@ struct HoverCard: View {
             }
         }
         if stage.host?.isReachable == true, stage.pipeline.state == .standby {
-            Text("On standby: another member of its group runs it, so it isn't started here.").font(.caption).foregroundStyle(.secondary)
+            Text(stage.host?.standing(of: stage.pipeline.name)?.sentences ?? "On standby: another member of its group runs it, so it isn't started here.").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if !current {
             Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange)

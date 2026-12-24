@@ -121,7 +121,7 @@ public enum ContinuumTools {
     static func listContinuum(_ viewer: Viewer) -> Tool {
         Tool(
             name: "list_continuum", title: "List the Continuum",
-            description: "Lists the hosts Synesthesia follows, whether each can be reached and how (this Mac's daemon, SSH, simulated), each host's ID, roll-up (messages a second in, processor cores busy and spare, clock offset) and connection (bytes a second against its budget), and their pipelines with their state, rates and cores. Also lists the flows between pipelines (a Fetch or Send reaching a Listen, on one host or across hosts: declared from addresses, observed from messages that crossed, with rates) and the boundary: endpoints outside Meep that Listens hear from and Fetches and Sends reach, grouped by domain, with rates in and out, failures and rejections. Says what's selected in the app and the canvas's zoom level (boundary, mesh, host or pipeline).",
+            description: "Lists the hosts Synesthesia follows, whether each can be reached and how (this Mac's daemon, SSH, simulated), each host's ID, roll-up (messages a second in, processor cores busy and spare, clock offset) and connection (bytes a second against its budget), and their pipelines with their state, rates and cores. Also lists the flows between pipelines (a Fetch or Send reaching a Listen, on one host or across hosts: declared from addresses, observed from messages that crossed, with rates) and the boundary: endpoints outside Meep that Listens hear from and Fetches and Sends reach, grouped by domain, with rates in and out, failures and rejections. Groups are Raft groups of daemons: who leads, how each member is in touch, and which pipelines they share, on standby (the leader runs it and the others can take over) or merged (each runs it). Says what's selected in the app and the canvas's zoom level (boundary, mesh, host or pipeline).",
             inputSchema: ["type": "object", "properties": [:]]
         ) { _ in
             let map = viewer.continuum.flowMap()
@@ -130,6 +130,7 @@ public enum ContinuumTools {
                 "zoomLevel": viewer.canvas.map { .string($0.level.rawValue) } ?? .null,
                 "flows": .array(map.flows.map(describe)),
                 "boundary": .array(map.boundary.map(describe)),
+                "groups": .array(viewer.continuum.groups.map(describe)),
                 "hosts": .array(viewer.continuum.hosts.map { host in
                     var entry: [String: JSONValue] = [
                         "address": .string(host.address.description), "title": .string(host.title),
@@ -662,8 +663,11 @@ public enum ContinuumTools {
             "state": .string(pipeline.state.rawValue), "file": .string(pipeline.path),
             "countsAreCurrent": .bool(current),
         ]
+        if host.isReachable, let standing = host.standing(of: pipeline.name) {
+            result["group"] = .string(standing.sentences)
+        }
         if host.isReachable, pipeline.state == .standby {
-            result["note"] = "On standby: another member of its Raft group runs it, so nothing is started here and its counts stay at 0. It isn't a fault; the reason says whom it follows."
+            result["note"] = "On standby: another member of its Raft group runs it, so nothing is started here and its counts stay at 0. It isn't a fault."
         } else if !current {
             result["note"] = "The host can't be reached or the pipeline isn't running, so these counts are as last seen, and there are no rates."
         }
@@ -777,6 +781,31 @@ public enum ContinuumTools {
     }
 
     /// A flow between pipelines, as Claude reads it.
+    /// A Raft group, its members by what they're called on screen, and the pipelines they share.
+    static func describe(_ group: DaemonGroup) -> JSONValue {
+        [
+            "leader": group.leader.map { .string($0.label) } ?? .null, "term": .number(Double(group.term)),
+            "members": .array(group.members.map { member in
+                var entry: [String: JSONValue] = [
+                    "name": .string(member.label), "role": .string(member.role), "leads": .bool(member.leads), "reachedAt": .string(member.place),
+                    "address": member.host.map { .string(MeepAddress(host: $0).description) } ?? .null,
+                ]
+                if member.host == nil { entry["note"] = "Synesthesia doesn't follow this host, so it's known only from the others." }
+                if let contact = member.contact {
+                    entry["withLeader"] = .string(contact.words)
+                    if let ahead = contact.clockAhead { entry["clockAheadOfLeaderSeconds"] = .rounded(ahead, places: 3) }
+                }
+                return .object(entry)
+            }),
+            "sharedPipelines": .array(group.pipelines.map { pipeline in
+                var entry: [String: JSONValue] = ["name": .string(pipeline.name), "way": .string(pipeline.way.rawValue)]
+                if pipeline.way == .standby { entry["runsOn"] = pipeline.runner.map { .string($0.label) } ?? .null }
+                entry["ties"] = .array(pipeline.ties.map { .string($0.sentences) })
+                return .object(entry)
+            }),
+        ]
+    }
+
     static func describe(_ flow: MeshFlow) -> JSONValue {
         var entry: [String: JSONValue] = [
             "from": .string(flow.from.description), "to": .string(flow.to.description), "fromLabel": .string(flow.fromLabel),
@@ -1003,7 +1032,7 @@ public enum ContinuumTools {
             let asNode = canvas.drawsNodes
             var entry: [String: JSONValue] = [
                 "address": .string(host.address.description), "frame": rect(shown), "drawnAs": .string(asNode ? "node" : "plate"),
-                "line": .string(HostSummary(host).line),
+                "line": .string(HostSummary(host, in: canvas.group(of: host)).line),
             ]
             if !asNode {
                 entry["pipelines"] = .array(host.pipelines.compactMap { pipeline in
@@ -1014,7 +1043,7 @@ public enum ContinuumTools {
                         "address": .string(pipeline.address.description), "frame": rect(drawn),
                         "drawnAs": .string(camera.scale >= canvas.theme.continuum.tilesFrom ? "tiles" : "district"),
                         "detailAskedFor": .string(String(describing: pipeline.detail)),
-                        "line": .string(PipelineSummaryLine(pipeline, current: host.isReachable).line),
+                        "line": .string(PipelineSummaryLine(pipeline, current: host.isReachable && pipeline.state.isLive, standing: canvas.standing(of: pipeline)).line),
                     ]
                 })
             }
@@ -1043,6 +1072,13 @@ public enum ContinuumTools {
             }
         }
         if !flows.isEmpty { result["flowsOnScreen"] = .array(flows) }
+        let lines = canvas.groupLinesOnScreen
+        if !lines.isEmpty {
+            result["groupLinesOnScreen"] = .array(lines.map { line in
+                ["joins": .string(line.title), "says": .string(line.sentences),
+                 "drawn": .string(!line.isGood ? "dashed, in red" : line.kind == .standby ? "dashed, in lilac" : "solid, in lilac")]
+            })
+        }
         let endpoints = canvas.endpointsOnScreen.filter { $0.frame.intersects(screen) }
         if !endpoints.isEmpty {
             result["boundaryOnScreen"] = .array(endpoints.compactMap { id, frame in

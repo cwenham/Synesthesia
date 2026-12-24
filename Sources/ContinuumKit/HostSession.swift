@@ -45,6 +45,10 @@ public final class HostSession {
         public var subscribes = true
         /// The least every pipeline's flows are followed with, whatever's shown; tests raise it.
         public var leastFlowDetail: SubscriptionPlanner.FlowDetail = .none
+        /// How often its Raft group is asked for, which no subscription brings: while it's in one, and to find out
+        /// whether it has joined one.
+        public var groupEvery: Duration = .seconds(4)
+        public var groupLookEvery: Duration = .seconds(20)
 
         public init(
             statsEvery: Duration = .seconds(1), watchedStatsEvery: Duration = .milliseconds(200),
@@ -107,6 +111,8 @@ public final class HostSession {
                 host.sends = info.sending ?? host.sends
                 host.status = .connected
                 host.link = opened
+                let grouping = Task { [weak self] in await self?.followGroup(opened) }
+                defer { grouping.cancel() }
                 if settings.subscribes, info.id != nil {
                     try await followSubscription(opened)
                 } else {
@@ -143,6 +149,32 @@ public final class HostSession {
             return "Synesthesia couldn't present its credential: \(error.localizedDescription)"
         default:
             return nil
+        }
+    }
+
+    // MARK: Its group
+
+    /// Asks for the group the host is in every few seconds, and as soon as a pipeline goes on or comes off standby,
+    /// since someone else runs it then. A daemon from before groups, or one that won't say, isn't asked again until
+    /// it's next connected to. When it can't be reached, its group stays as last seen.
+    private func followGroup(_ link: any HostLink) async {
+        while !Task.isCancelled {
+            do {
+                let status = try await link.group()
+                guard !Task.isCancelled else { return }
+                if status != host.group { host.group = status }
+            } catch HostError.refused(let status, _, _) where status == 403 || status == 404 {
+                host.group = nil
+                return
+            } catch {
+                // It answers again, or the session connects again.
+            }
+            let asked = clock.now
+            let every = host.group?.inGroup == true ? settings.groupEvery : settings.groupLookEvery
+            let waiting = host.pipelines.filter { $0.state == .standby }.map(\.name)
+            repeat {
+                try? await Task.sleep(for: min(settings.replanEvery, every))
+            } while !Task.isCancelled && clock.now - asked < every && host.pipelines.filter { $0.state == .standby }.map(\.name) == waiting
         }
     }
 

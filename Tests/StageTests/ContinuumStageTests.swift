@@ -90,7 +90,7 @@ struct ContinuumStageTests {
         #expect(try #require(district("orders")).isDashed == false)
         #expect(try #require(district("ticker")).isDashed == false, "waiting its turn, not missing")
         #expect(try #require(district("warehouse")).isDashed)
-        #expect(PipelineSummaryLine(host.pipeline("ticker")!, current: false).line.contains("standby"))
+        #expect(PipelineSummaryLine(host.pipeline("ticker")!, current: false, standing: nil).line.contains("standby"))
     }
 
     @Test func showingSomethingZoomsToItAndSetsTheLevel() async throws {

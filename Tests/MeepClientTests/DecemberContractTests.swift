@@ -50,6 +50,43 @@ struct DecemberContractTests {
         #expect(!PipelineState.stopped.isLoaded && !PipelineState.failed.isLoaded)
     }
 
+    // MARK: Groups
+
+    private func groupStatus(_ name: String) throws -> GroupStatus {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+        return try MeepJSON.decoder.decode(GroupStatus.self, from: Data(contentsOf: url))
+    }
+
+    /// Captured from three daemons in a group on one Mac.
+    @Test func theLeaderSaysHowEachMemberIsDoing() throws {
+        let status = try groupStatus("raft-leader")
+        #expect(status.inGroup && status.state == .leader && status.leader == status.daemon)
+        #expect(status.members.count == 3 && status.members.allSatisfy(\.isVoter))
+        let own = try #require(status.members.first { $0.isSelf == true })
+        #expect(own.id == status.daemon && own.leader == true && own.connected == nil)
+        let other = try #require(status.members.first { $0.isSelf == false })
+        #expect(other.connected == true && other.match != nil && other.progress == "replicate")
+        #expect(other.machine == "127.0.0.1" && other.place.hasPrefix("127.0.0.1:739"))
+        let standby = try #require(status.standby.first)
+        #expect(standby.state == .active && standby.followers?.count == 2 && standby.followers?.first?.behind != nil)
+        #expect(status.merging.first?.peers?.allSatisfy(\.connected) == true)
+    }
+
+    @Test func aFollowerSaysWhomItFollows() throws {
+        let status = try groupStatus("raft-follower")
+        #expect(status.state == .follower && status.leader != status.daemon)
+        #expect(status.standby.first?.state == .following)
+        #expect(status.standby.first?.note?.hasPrefix("following 127.0.0.1, at frame") == true)
+    }
+
+    @Test func aDaemonInNoGroupSaysLittle() throws {
+        let json = #"{"daemon":"45b0d606","inGroup":false,"term":0,"commit":0,"members":[]}"#
+        let status = try MeepJSON.decoder.decode(GroupStatus.self, from: Data(json.utf8))
+        #expect(!status.inGroup && status.group == nil && status.standby.isEmpty)
+        let named = GroupMember(id: "x", role: "learner (to be a voter)", address: "meep://strawberry.local:7380/@raft")
+        #expect(named.machine == "strawberry" && !named.isVoter)
+    }
+
     @Test func aListenerSaysWhatItServesAndWhichSecretOpensIt() throws {
         let json = #"[{"pipeline":"notes","module":"m1","label":"Tools","address":"http://127.0.0.1:7400/mcp/","protocol":"mcp","token":"notes-mcp"},{"pipeline":"p","module":"m2","label":"Peers","address":"meep://0.0.0.0:7380/orders"}]"#
         let listens = try MeepJSON.decoder.decode([ListenAddress].self, from: Data(json.utf8))

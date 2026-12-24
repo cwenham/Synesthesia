@@ -27,6 +27,9 @@ public actor SimulatedHost: HostLink {
     private var injected: [String: [TappedMessage]] = [:]
     private var injections = 0
 
+    /// The group it has joined, if any: see ``SimulatedGroup``.
+    private var membership: SimulatedGroup?
+
     public init(
         name: String = "simulated", latency: Duration = .milliseconds(20), pipelines: [PipelineSpec] = PipelineSpec.demo,
         permissions: [DaemonPermission] = [.observe], clockSkew: Duration = .zero, cores: Int = 8
@@ -278,8 +281,30 @@ public actor SimulatedHost: HostLink {
         }
     }
 
+    // MARK: Its group
+
+    public func group() async throws -> GroupStatus {
+        try await answer()
+        guard let membership else { return GroupStatus(daemon: id) }
+        return await membership.status(for: name)
+    }
+
+    func enter(_ group: SimulatedGroup) {
+        membership = group
+    }
+
+    /// Runs those of its pipelines, or stands by for them, as its group says.
+    func stand(by names: [String], running: Bool, following leader: String?) {
+        for index in pipelineSpecs.indices where names.contains(pipelineSpecs[index].name) {
+            pipelineSpecs[index].state = running ? .running : .standby
+            pipelineSpecs[index].reason = running ? nil : leader.map { "following \($0)" }
+        }
+    }
+
     public func close() async {
         closed = true
+        // The group holds its hosts, so each lets go of it.
+        membership = nil
         for subscription in subscriptions { subscription.finish() }
         subscriptions.removeAll()
     }

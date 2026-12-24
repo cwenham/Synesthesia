@@ -316,6 +316,10 @@ public actor DaemonConnection: HostLink {
         _ = try await request("POST", "/pipelines/\(Self.escape(name))/reload", json: Empty(), as: Ignored.self)
     }
 
+    public func group() async throws -> GroupStatus {
+        try await required(request("GET", "/raft", as: GroupStatus.self), "/raft")
+    }
+
     /// An answer whose body isn't needed.
     struct Ignored: Decodable, Sendable {}
 

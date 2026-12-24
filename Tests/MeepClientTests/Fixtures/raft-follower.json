@@ -1,0 +1,88 @@
+{
+  "daemon": "d6c0fa2a-6b48-4e3c-a8a4-2a683dd08dfa",
+  "inGroup": true,
+  "group": "2ae023312fe648f48c9375e029a6fb41",
+  "state": "follower",
+  "term": 1,
+  "leader": "137ebbb1-186c-4ed6-a68f-a3d0a9b2ab69",
+  "commit": 5,
+  "applied": 5,
+  "lastIndex": 5,
+  "snapshotIndex": 0,
+  "heartbeatMs": 200,
+  "electionMs": 2000,
+  "members": [
+    {
+      "id": "137ebbb1-186c-4ed6-a68f-a3d0a9b2ab69",
+      "role": "voter",
+      "address": "meep://127.0.0.1:7391/@raft",
+      "key": "SHA256:wLLKzZJh2zJPwX7FCJ1CVlTMcKeRzZEN9ZiW1LN4dnM",
+      "self": false,
+      "leader": true,
+      "connected": true,
+      "offsetMs": 0,
+      "roundTripMs": 0,
+      "phi": 0.18,
+      "suspect": false
+    },
+    {
+      "id": "4426cb1a-798f-49dd-bf1f-83a3d8250a82",
+      "role": "voter",
+      "address": "meep://127.0.0.1:7393/@raft",
+      "key": "SHA256:L9m7MCCmYTiI10bC3AEZaW8ZYOEn8V6mRm493rpyZuI",
+      "self": false,
+      "leader": false,
+      "connected": true,
+      "suspect": false
+    },
+    {
+      "id": "d6c0fa2a-6b48-4e3c-a8a4-2a683dd08dfa",
+      "role": "voter",
+      "address": "meep://127.0.0.1:7392/@raft",
+      "key": "SHA256:A4RQXVAp23VjBnWbN5F4R+vwj5cGrDEcLJGc8f2Zgys",
+      "self": true,
+      "leader": false,
+      "suspect": false
+    }
+  ],
+  "syncs": 5,
+  "saveMs": 57.013,
+  "movesAsked": 0,
+  "movesForOthers": 0,
+  "standby": [
+    {
+      "pipeline": "tally",
+      "state": "following",
+      "epoch": 1,
+      "sequence": 69,
+      "leader": "127.0.0.1",
+      "note": "following 127.0.0.1, at frame 69 of term 1",
+      "followers": []
+    }
+  ],
+  "merging": [
+    {
+      "pipeline": "beats",
+      "note": "merging with 127.0.0.1, 127.0.0.1",
+      "serving": 2,
+      "peers": [
+        {
+          "member": "137ebbb1-186c-4ed6-a68f-a3d0a9b2ab69",
+          "name": "127.0.0.1",
+          "connected": true,
+          "heardMsAgo": 473,
+          "merged": 0,
+          "owner": true
+        },
+        {
+          "member": "4426cb1a-798f-49dd-bf1f-83a3d8250a82",
+          "name": "127.0.0.1",
+          "connected": true,
+          "heardMsAgo": 622,
+          "merged": 0,
+          "owner": true
+        }
+      ]
+    }
+  ]
+}

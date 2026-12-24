@@ -323,6 +323,28 @@ struct ToolTests {
         #expect(json?["modules"]?.array?.first?["trustedWith"] == "nothing: text from outside")
     }
 
+    /// Groups are listed by what's on screen, not by daemons' IDs, and a shared pipeline says who runs it.
+    @Test func groupsSayWhoLeadsAndWhoRunsWhat() async throws {
+        let fixture = try await FollowedGroup()
+        defer { fixture.stop() }
+        let groups = fixture.continuum.groups.map(ContinuumTools.describe)
+        #expect(groups.count == 1)
+        let group = try #require(groups.first)
+        #expect(group["leader"] == "Ash")
+        let members = try #require(group["members"]?.array)
+        #expect(members.compactMap { $0["name"]?.string } == ["Ash", "Elm", "Oak", "yew"])
+        #expect(members[1]["address"] == "meep://elm" && members[1]["withLeader"]?.string?.hasPrefix("in touch") == true)
+        #expect(members[3]["address"] == .null && members[3]["role"] == "witness")
+        let shared = try #require(group["sharedPipelines"]?.array)
+        #expect(shared.map { $0["way"] } == ["standby", "merged"])
+        #expect(shared[0]["name"] == "orders" && shared[0]["runsOn"] == "Ash")
+        #expect(shared[0]["ties"]?.array?.first == "Ash runs it. Elm is ready to take over, with every change to its state so far.")
+        let elm = try #require(fixture.continuum.host("elm"))
+        let orders = ContinuumTools.describe(try #require(elm.pipeline("orders")), host: elm, current: false)
+        #expect(orders["group"]?.string?.hasPrefix("On standby: Ash runs it.") == true)
+        #expect(!orders.text().contains(elm.group?.group ?? "-"), "no IDs")
+    }
+
     @Test func countsAreWatchedOverAPeriod() async throws {
         let viewer = try await TestViewer(slowly: true)
         defer { viewer.stop() }

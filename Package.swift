@@ -66,7 +66,7 @@ let package = Package(
         .executableTarget(name: "SynesthesiaMCPBridge", dependencies: ["Transport"]),
 
         // What the test targets share: the gate that keeps only a few tests running simulated hosts at once.
-        .target(name: "TestSupport", path: "Tests/TestSupport"),
+        .target(name: "TestSupport", dependencies: ["ContinuumKit", "Simulation"], path: "Tests/TestSupport"),
 
         .testTarget(name: "TransportTests", dependencies: ["Transport"]),
         .testTarget(name: "CredentialsTests", dependencies: ["Credentials"], resources: [.copy("Fixtures")]),

@@ -19,6 +19,7 @@ public final class Continuum {
     public func add(host name: String, title: String? = nil, kind: MeepHost.Kind) -> MeepHost {
         if let existing = hosts.first(where: { $0.name == name }) { return existing }
         let host = MeepHost(name: name, title: title ?? name, kind: kind)
+        host.continuum = self
         hosts.append(host)
         return host
     }
@@ -109,6 +110,11 @@ public final class MeepHost: Identifiable {
     public internal(set) var listens: [ListenAddress] = []
     /// Where its Fetches and Sends send, as declared when their pipelines started (Meep2 a5de139).
     public internal(set) var sends: [SendAddress] = []
+    /// The Raft group its daemon is in, as it last said, with the pipelines it shares there; nil before it has said, or
+    /// from a daemon without groups. ``daemonGroup`` puts every member's view together.
+    public internal(set) var group: GroupStatus?
+    /// The Continuum it's in, whose other hosts may be members of its group.
+    @ObservationIgnored weak var continuum: Continuum?
     /// How far its clock is ahead of this Mac's, in seconds, estimated from when its updates arrive.
     public internal(set) var clockOffset: Double?
     /// How its connection reaches it, when there's more to say than its kind: through a forwarded socket, or relayed.

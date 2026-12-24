@@ -92,6 +92,11 @@ public final class ContinuumStage {
     /// them from here rather than working them out on every update.
     public private(set) var flowMap = FlowMap()
     @ObservationIgnored private var flowMapAt: Double = -.infinity
+    /// The Raft groups among the hosts, the lines between their members, and where each pipeline they share stands,
+    /// worked out with the flows.
+    public private(set) var groups: [DaemonGroup] = []
+    @ObservationIgnored private(set) var groupLines: [GroupLine] = []
+    @ObservationIgnored private(set) var standings: [String: PipelineStanding] = [:]
     /// Each endpoint's place round the edge, as a point eased like a plate, and its angle.
     @ObservationIgnored var endpointPlaces: [String: Placed] = [:]
     @ObservationIgnored var endpointAngles: [String: Double] = [:]
@@ -187,6 +192,7 @@ public final class ContinuumStage {
             flowMapAt = time
             let map = continuum.flowMap()
             if map != flowMap { flowMap = map }
+            followGroups()
         }
         layOut()
         placeBoundary()
@@ -268,10 +274,30 @@ public final class ContinuumStage {
                 addDistrict(pipeline, host: host, frame: frame, opacity: plate, tiles: tilesShown, into: &snapshot)
             }
         }
+        drawnFlows = []
+        addGroupLines(plate: plate, screen: screen, into: &snapshot)
         addFlows(plate: plate, tiles: tilesShown, screen: screen, elapsed: elapsed, into: &snapshot)
         let endpointLabels = addBoundary(plate: plate, screen: screen, elapsed: elapsed, into: &snapshot)
         placeNodeLabels(nodeLabels + endpointLabels, into: &snapshot)
         return snapshot
+    }
+
+    private func followGroups() {
+        let now = continuum.groups
+        if now != groups {
+            groups = now
+            groupLines = now.flatMap(GroupLine.lines)
+        }
+        // By where each pipeline is, since a pipeline's copies share its name.
+        standings = [:]
+        for group in now {
+            for pipeline in group.pipelines {
+                for copy in pipeline.copies {
+                    guard let host = copy.host.flatMap(continuum.host) else { continue }
+                    standings["\(host.name)/\(pipeline.name)"] = host.standing(of: pipeline.name, in: group)
+                }
+            }
+        }
     }
 
     /// A node's or an endpoint's name and roll-up, waiting to be placed.
@@ -358,7 +384,7 @@ public final class ContinuumStage {
         guard let title = fitted("\(host.title)  ·  \(host.kind.summary)", look.hostTitleFont, width: width) else { return }
         let color = (host.isReachable ? theme.colors.title : theme.colors.detail).with(alpha: opacity)
         snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: meterTop - 25 / scale), font: titleFont, color: color))
-        if let line = fitted(HostSummary(host).line, look.detailFont, width: width) {
+        if let line = fitted(HostSummary(host, in: group(of: host)).line, look.detailFont, width: width) {
             snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: meterTop - 8 / scale), font: detailFont,
                                             color: theme.colors.detail.with(alpha: opacity)))
         }
@@ -401,8 +427,9 @@ public final class ContinuumStage {
             strokeWidth: 2, isDashed: !host.isReachable, isHovered: hovered == .host(host.name), isSelected: selected == host.address,
             glow: host.isReachable ? Float(min(host.intake / 2000, 1)) * 0.5 : 0
         ))
+        addLeaderRing(host, node: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2), opacity: opacity, into: &snapshot)
         let titleWidth = TextShaper.shared.width(of: host.title, font: look.hostTitleFont) / scale
-        let line = HostSummary(host).short
+        let line = HostSummary(host, in: group(of: host)).short
         let lineWidth = TextShaper.shared.width(of: line, font: look.detailFont) / scale
         let texts = [
             StageText(host.title, at: CGPoint(x: center.x - titleWidth / 2, y: center.y + radius + 22 / scale),
@@ -449,7 +476,7 @@ public final class ContinuumStage {
             let hasRoom = top + (look.titleFont.size + 21) / textScale <= frame.minY + look.districtTop
             let beside = hasRoom ? 0 : TextShaper.shared.width(of: title, font: look.titleFont) + 10
             let lineWidth = width * textScale - beside
-            let line = lineWidth < 40 ? "" : TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current).line, font: look.detailFont, width: lineWidth)
+            let line = lineWidth < 40 ? "" : TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current, standing: standing(of: pipeline)).line, font: look.detailFont, width: lineWidth)
             let bottom = top + (look.titleFont.size + (hasRoom ? 21 : 7)) / textScale
             if bottom > frame.minY + look.districtHeader {
                 snapshot.labelPlates.append(StageRegion(
@@ -886,12 +913,12 @@ public final class ContinuumStage {
             guard let frame = hostPlaces[host.name]?.at(time) else { continue }
             let shown = camera.viewRect(frame, in: viewSize)
             guard shown.intersects(screen) else { continue }
-            items.append(StageAccessibilityItem(hit: .tile("host:\(host.name)"), label: "Host \(host.title): \(HostSummary(host).line)", frame: shown))
+            items.append(StageAccessibilityItem(hit: .tile("host:\(host.name)"), label: "Host \(host.title): \(HostSummary(host, in: group(of: host)).line)", frame: shown))
             for pipeline in host.pipelines {
                 guard let district = districtPlaces[pipeline.id]?.at(time) else { continue }
                 let rect = camera.viewRect(district, in: viewSize)
                 guard rect.intersects(screen) else { continue }
-                items.append(StageAccessibilityItem(hit: .tile("pipeline:\(pipeline.id)"), label: "Pipeline \(pipeline.name): \(PipelineSummaryLine(pipeline, current: host.isReachable).line)", frame: rect))
+                items.append(StageAccessibilityItem(hit: .tile("pipeline:\(pipeline.id)"), label: "Pipeline \(pipeline.name): \(PipelineSummaryLine(pipeline, current: host.isReachable && pipeline.state.isLive, standing: standing(of: pipeline)).line)", frame: rect))
                 if camera.scale >= theme.continuum.tilesFrom { items += stage(for: pipeline).accessibilityItems() }
             }
         }
@@ -901,12 +928,12 @@ public final class ContinuumStage {
 
 // MARK: Roll-ups in words
 
-/// A host's roll-up as one line: its pipelines, rate, cores and connection.
+/// A host's roll-up as one line: its pipelines, its place in its group, rate, cores and connection.
 public struct HostSummary {
     public let line: String
     public let short: String
 
-    @MainActor public init(_ host: MeepHost) {
+    @MainActor public init(_ host: MeepHost, in group: DaemonGroup?) {
         guard host.isReachable else {
             if case .refused = host.status {
                 // Said where it shows: the daemon answered, but turned Synesthesia's credential away.
@@ -919,6 +946,7 @@ public struct HostSummary {
             return
         }
         var parts = ["\(host.pipelines.count) pipeline\(host.pipelines.count == 1 ? "" : "s")"]
+        if let place = host.place(in: group) { parts.append(place) }
         parts.append("\(StageFormat.rate(host.intake)) in")
         if let headroom = host.headroom {
             parts.append("\(Self.cores(headroom.daemon ?? headroom.pipelines)) of \(headroom.cores) cores")
@@ -929,7 +957,7 @@ public struct HostSummary {
             parts.append("\(StageFormat.bytes(host.traffic.bandwidth))/s of \(StageFormat.bytes(budget))/s")
         }
         line = parts.joined(separator: "  ·  ")
-        short = "\(StageFormat.rate(host.intake)) in" + (host.headroom.map { "  ·  \(Int(((1 - $0.spare) * 100).rounded()))% busy" } ?? "")
+        short = (group?.leader?.host == host.name ? "leads  ·  " : "") + "\(StageFormat.rate(host.intake)) in" + (host.headroom.map { "  ·  \(Int(((1 - $0.spare) * 100).rounded()))% busy" } ?? "")
     }
 
     static func cores(_ value: Double) -> String {
@@ -937,14 +965,15 @@ public struct HostSummary {
     }
 }
 
-/// A pipeline's roll-up as one line: what comes in, how busy it is, errors and handling time.
+/// A pipeline's roll-up as one line: what comes in, how busy it is, errors and handling time, and where its group's other
+/// copies of it are.
 public struct PipelineSummaryLine {
     public let line: String
 
-    @MainActor public init(_ pipeline: MeepPipeline, current: Bool) {
+    @MainActor public init(_ pipeline: MeepPipeline, current: Bool, standing: PipelineStanding?) {
         guard current else {
             line = pipeline.state.isLive ? "as last seen"
-                : pipeline.state == .standby ? "on standby: another member of its group runs it" : pipeline.state.rawValue
+                : pipeline.state == .standby ? standing?.short ?? "on standby: another member of its group runs it" : pipeline.state.rawValue
             return
         }
         var parts = ["\(StageFormat.rate(pipeline.intake)) in"]
@@ -953,6 +982,7 @@ public struct PipelineSummaryLine {
         if pipeline.errorRate > 0.05 { parts.append("\(StageFormat.rate(pipeline.errorRate)) failing") }
         if pipeline.queued > 0 { parts.append("\(StageFormat.count(pipeline.queued)) queued") }
         if let median = pipeline.timing.quantile(0.5) { parts.append("p50 \(StageFormat.duration(median))") }
+        if let standing { parts.append(standing.short) }
         line = parts.joined(separator: "  ·  ")
     }
 }
