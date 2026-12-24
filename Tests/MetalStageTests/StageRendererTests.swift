@@ -38,6 +38,22 @@ struct StageRendererTests {
         #expect(corner.filter { $0 < 0.12 }.count > corner.count * 9 / 10)
     }
 
+    @Test func aTangleLooksLikeOne() async throws {
+        let renderer = try #require(StageRenderer())
+        let size = CGSize(width: 1700, height: 1150)
+        let (stage, session) = try await running("tangled", seconds: 2, pipelines: [.tangled], size: size)
+        defer { session.stop() }
+        var snapshot = stage.frame(at: ProcessInfo.processInfo.systemUptime, viewSize: size)
+        let image = try #require(renderer.image(of: snapshot, size: size))
+        save(image, as: "tangled")
+        // A copy's edge is dashed.
+        snapshot.starOpacity = 0
+        let dashed = try #require(pixels(renderer, snapshot, size: size))
+        for index in snapshot.tiles.indices { snapshot.tiles[index].isCopy = false }
+        let whole = try #require(pixels(renderer, snapshot, size: size))
+        #expect(dashed.bytes != whole.bytes)
+    }
+
     @Test func theStarfieldShowsWhenOnAndNotWhenOff() throws {
         let renderer = try #require(StageRenderer())
         let size = CGSize(width: 600, height: 400)
@@ -93,10 +109,13 @@ struct StageRendererTests {
 
     // MARK: Helpers
 
-    private func running(_ name: String, seconds: Double) async throws -> (PipelineStage, HostSession) {
+    private func running(
+        _ name: String, seconds: Double, pipelines: [PipelineSpec] = PipelineSpec.demo, size: CGSize? = nil
+    ) async throws -> (PipelineStage, HostSession) {
         let continuum = Continuum()
         let host = continuum.add(host: "sim", kind: .simulated)
-        let link = SimulatedHost(name: "sim", latency: .milliseconds(1))
+        let size = size ?? self.size
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), pipelines: pipelines)
         let session = HostSession(host: host, settings: .init(leastDetail: .full, replanEvery: .milliseconds(50), rateScale: 0.2)) { link }
         session.start()
         while host.pipeline(name)?.links.first?.isCounted != true {

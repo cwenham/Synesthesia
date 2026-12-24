@@ -126,10 +126,20 @@ public final class StageRenderer {
 
         // Wires.
         var segments: [SegmentInstance] = []
-        for wire in snapshot.wires {
+        for wire in snapshot.wires + snapshot.arrows {
             let usual = wire.width ?? theme.wires.width
             let width = wire.isHovered ? max(theme.wires.hoveredWidth, usual + 1.2) : usual
             let color = wire.isHovered ? wire.color.mixed(with: theme.colors.highlight, by: theme.wires.hoverLighten) : wire.color
+            if let casing = wire.casing {
+                // Under the wire and over those before it, so it reads as passing over them.
+                for index in 0..<max(wire.points.count - 1, 0)
+                where wire.lengths[index] >= casing.inset && wire.lengths[index + 1] <= wire.length - casing.inset {
+                    segments.append(SegmentInstance(
+                        color: casing.color, a: point(wire.points[index]), b: point(wire.points[index + 1]),
+                        width: width + casing.width * 2, kind: StageWire.Kind.main.rawValue, along: 0, padding: 0
+                    ))
+                }
+            }
             for index in 0..<max(wire.points.count - 1, 0) {
                 segments.append(SegmentInstance(
                     color: color, a: point(wire.points[index]), b: point(wire.points[index + 1]), width: width,
@@ -433,7 +443,7 @@ struct TileInstance {
         flash = tile.flash
         shape = tile.shape.rawValue
         flags = (tile.isHovered ? 1 : 0) | (tile.isSelected ? 2 : 0) | (tile.isDimmed ? 4 : 0) | (tile.isGhost ? 8 : 0)
-            | (tile.isGated ? 16 : 0) | (tile.isDenying ? 32 : 0)
+            | (tile.isGated ? 16 : 0) | (tile.isDenying ? 32 : 0) | (tile.isCopy ? 64 : 0)
         self.depth = Float(depth)
     }
 }

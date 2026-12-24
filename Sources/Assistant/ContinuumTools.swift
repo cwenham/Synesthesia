@@ -187,7 +187,7 @@ public enum ContinuumTools {
     static func describePipeline(_ viewer: Viewer) -> Tool {
         Tool(
             name: "describe_pipeline", title: "Describe a pipeline",
-            description: "A pipeline's modules (verb, role, parameters, where each is written) and links, with every count that isn't zero and current rates per second. For Listens, Fetches and Sends, where messages come from and go: each place (a client's address and name, another Meep's origin, or host:port, with whether it's Meep) with its rates, failures and rejections; and the pipeline's flows to and from other pipelines and its boundary. Rates are smoothed over about two seconds; use watch_counts to measure over a period.",
+            description: "A pipeline's modules (verb, role, parameters, where each is written) and links, with every count that isn't zero and current rates per second. For Listens, Fetches and Sends, where messages come from and go: each place (a client's address and name, another Meep's origin, or host:port, with whether it's Meep) with its rates, failures and rejections; and the pipeline's flows to and from other pipelines and its boundary. designAdvice, when there is any, is what the canvas says about its shape. Rates are smoothed over about two seconds; use watch_counts to measure over a period.",
             inputSchema: ["type": "object", "properties": ["address": addressSchema], "required": ["address"]]
         ) { arguments in
             let (host, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
@@ -751,6 +751,9 @@ public enum ContinuumTools {
                 })
             }
         }
+        // What the canvas says beside the drawing, so Claude and the person hear the same.
+        let advice = (graph?.tapGroups ?? []).compactMap { taps in taps.advice(for: pipeline.module(taps.tapped)?.label.nilIfEmpty ?? taps.tapped) }
+        if !advice.isEmpty { result["designAdvice"] = .array(advice.map { .string($0) }) }
         result["links"] = .array(pipeline.links.map { link in
             var entry: [String: JSONValue] = [
                 "key": .string(link.key), "from": .string(link.from), "to": .string(link.to), "port": .string(link.port.rawValue),

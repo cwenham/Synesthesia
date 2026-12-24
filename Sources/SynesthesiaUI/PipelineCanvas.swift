@@ -87,7 +87,13 @@ struct ContinuumCanvas: View {
                         .padding(10)
                 }
             }
-            .overlay(alignment: .topLeading) { LevelBadge(canvas: canvas).padding(10) }
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    LevelBadge(canvas: canvas)
+                    if let stage = canvas.focusedStage { DesignAdviceList(stage: stage) }
+                }
+                .padding(10)
+            }
             .overlay(alignment: .top) {
                 if let notice = editor?.notice {
                     CanvasNotice(notice: notice) { editor?.dismissNotice() }.padding(10)
@@ -143,6 +149,33 @@ struct LevelBadge: View {
         case .mesh: "Mesh"
         case .host: "Host"
         case .pipeline: "Pipeline"
+        }
+    }
+}
+
+/// What the drawing says about the pipeline's shape, such as why a module's Taps have gone brown and how to tidy them,
+/// each with its lines' colour. Clicking one shows its module.
+struct DesignAdviceList: View {
+    let stage: PipelineStage
+
+    var body: some View {
+        ForEach(stage.advice) { advice in
+            Button { stage.show(advice.module) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Capsule().fill(advice.color.swiftUI).frame(width: 14, height: 4).offset(y: -3)
+                    Text(advice.text)
+                        .font(.caption)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: 340, alignment: .leading)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .help("Click to show \(stage.module(advice.module)?.label ?? "the module")")
         }
     }
 }
@@ -319,6 +352,11 @@ struct HoverCard: View {
         if let role = module.role {
             Text(role.meaning + ".").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+        if let crossing = stage.crossing(of: module.key) {
+            Text("\(crossing.isInward ? "Brings in" : "Sends out") \(crossing.types)").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        tapNote(.tile(module.key))
         if let original = graph?.copyOf {
             Text("A copy of \(stage.module(original)?.label ?? original) that Distribute made.").font(.caption).foregroundStyle(.secondary)
         }
@@ -407,6 +445,7 @@ struct HoverCard: View {
         if !shown.types.isEmpty {
             Text(shown.types.joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
         }
+        tapNote(.wire(shown.key))
         Divider()
         if shown.isNew {
             Text("Not running yet: it carries nothing until the text is saved and loaded.").font(.caption).foregroundStyle(.secondary)
@@ -434,9 +473,19 @@ struct HoverCard: View {
         }
     }
 
+    /// Whose Tap it is, or its line, and why its colour is what it is.
+    @ViewBuilder private func tapNote(_ hit: StageHit) -> some View {
+        if let taps = stage.taps(at: hit) {
+            let tapped = stage.module(taps.tapped)?.label ?? taps.tapped
+            Text(stage.advice(on: taps)?.text ?? "One of the Taps on \(tapped)\(taps.takesErrors ? " that take its errors" : ""). They share this colour, which turns brown past two of a kind.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func describe(_ module: StageModule) -> String {
         var parts = [module.verb]
-        if let role = module.role { parts.append(role.rawValue) }
+        // A Tap's role has its verb's name, which needn't be said twice.
+        if let role = module.role, role.rawValue != module.verb.lowercased() { parts.append(role.rawValue) }
         let inflections = module.inflections.filter { $0 != module.verb }
         if !inflections.isEmpty { parts.append("as " + inflections.joined(separator: " or ")) }
         return parts.joined(separator: ", ")

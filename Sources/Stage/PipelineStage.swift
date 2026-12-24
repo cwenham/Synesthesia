@@ -170,6 +170,8 @@ public final class PipelineStage {
     public private(set) var codeRequest: TextRequest?
     /// Edits proposed and waiting, drawn over what's shown.
     public private(set) var proposal: ProposalGraph?
+    /// What the drawing says about the pipeline's shape, such as why a module's Taps have gone brown, to show beside it.
+    public private(set) var advice: [DesignAdvice] = []
     /// What a drag would drop onto now, lit as if hovered.
     @ObservationIgnored public var dropTarget: StageHit?
     /// The probes open on this pipeline, drawn as marks where they're on, with their messages as tracers.
@@ -196,6 +198,11 @@ public final class PipelineStage {
     @ObservationIgnored private var pastClosest: CGFloat = 1
 
     @ObservationIgnored private var tiles: [String: PlacedTile] = [:]
+    /// The arrows in to inlets and out of outlets, by module, and where the layout put those with a place of their own.
+    @ObservationIgnored private var crossings: [String: PlacedCrossing] = [:]
+    @ObservationIgnored private var crossingPlaces: [String: CGPoint] = [:]
+    /// What the shown graph says of the pipeline's shape.
+    @ObservationIgnored private var reading = PipelineReading()
     @ObservationIgnored private var order: [String] = []
     @ObservationIgnored private var bends: [String: [CGPoint]] = [:]
     @ObservationIgnored private var oldBends: [String: [CGPoint]] = [:]
@@ -250,6 +257,8 @@ public final class PipelineStage {
         var size: CGSize
         /// The node's frame from the layout: the tile at its top left, its label below.
         var frame: CGRect
+        /// How wide its label is, which is less than its frame when an arrow out of it is beside it.
+        var labelWidth: CGFloat
         var from: CGRect?
         var color: StageColor
         var title: String
@@ -340,25 +349,35 @@ public final class PipelineStage {
             route(faces: faces, progress: progress)
             wiresNeedRouting = moving != nil
         }
+        // Taps' lines last, so their casings pass over the rest.
+        var tapLines: [StageWire] = []
         for link in shownLinks {
             guard var wire = wires[link.key] else { continue }
+            let isTap = reading.taps(ofLink: link.key) != nil
             wire.isHovered = hovered == .wire(link.key) || dropTarget == .wire(link.key) || litPath.contains(link.key)
             if link.isProposed {
                 wire.color = theme.colors.proposed.with(alpha: 0.6)
             } else if link.isRemoved {
                 wire.color = theme.colors.error.with(alpha: 0.45)
             } else if !current || link.isNew {
-                wire.color = theme.colors.dimmed.with(alpha: link.isNew ? 0.45 : 0.6)
+                // A Tap's keeps some of its colour, since a tangle shows while the text is being written too.
+                let dimmed = isTap ? theme.colors.dimmed.mixed(with: wire.color, by: 0.55) : theme.colors.dimmed
+                wire.color = dimmed.with(alpha: link.isNew ? 0.45 : 0.6)
             }
-            snapshot.wires.append(wire)
+            if isTap { tapLines.append(wire) } else { snapshot.wires.append(wire) }
         }
+        snapshot.wires += tapLines
 
         // Particles along the wires.
         for link in shownLinks {
             guard let wire = wires[link.key] else { continue }
             var flows = wireFlows[link.key] ?? WireFlows()
             let counts = counts(of: link)
-            let color = particleColor(from: link.from)
+            // A busy line is covered by its particles, so a Tap's are its line's colour, or its tangle wouldn't show.
+            let color = reading.taps(ofLink: link.key).map { taps in
+                theme.taps.color(place: taps.place, tangle: taps.tangle)
+                    .mixed(with: theme.colors.highlight, by: theme.particles.lighten * Float(1 - taps.tangle))
+            } ?? particleColor(from: link.from)
             if current {
                 flows.messages.observe(counts.messages, rate: counts.messageRate, at: time)
                 flows.errors.observe(counts.errors, rate: counts.errorRate, at: time)
@@ -414,8 +433,10 @@ public final class PipelineStage {
                 isHovered: hovered == .tile(key) || pointedFromText == key || dropTarget == .tile(key) || litPath.contains(key),
                 isSelected: selection.contains(key),
                 isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost,
-                isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0
+                isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0,
+                isCopy: module.graph?.copyOf != nil
             ))
+            drawEdge(of: module, tile: tile, face: face, isLit: current && !module.isNew, into: &snapshot)
             addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)
         }
         drawDraggedTile(into: &snapshot)
@@ -467,7 +488,7 @@ public final class PipelineStage {
     /// Draws with `new` from now on, laying the pipeline out again if its tiles or labels change size or shape.
     private func adopt(_ new: Theme) {
         guard new != theme else { return }
-        let relayout = new.layoutMetrics != theme.layoutMetrics || new.roles != theme.roles
+        let relayout = new.layoutMetrics != theme.layoutMetrics || new.roles != theme.roles || new.taps != theme.taps
         theme = new
         if relayout { signature = "" }
         wiresNeedRouting = true
@@ -489,32 +510,53 @@ public final class PipelineStage {
     /// Lays the pipeline out again when its modules or links change, easing tiles from where they were.
     private func layOutIfChanged() {
         let keys = shownModules.map(\.key)
-        let signature = "\(origin.x),\(origin.y)|" + keys.joined(separator: ",") + "|" + shownLinks.map(\.key).joined(separator: ",")
-            + "|" + shownModules.map { "\($0.role?.rawValue ?? "")\($0.label)\(detailText(for: $0))" }.joined(separator: ",")
+        let signature = "\(origin.x),\(origin.y)|" + keys.joined(separator: ",") + "|" + shownLinks.map { $0.port == .errors ? "\($0.key)!" : $0.key }.joined(separator: ",")
+            + "|" + shownModules.map { "\($0.role?.rawValue ?? "")\($0.label)\(detailText(for: $0))\(reading.crossings[$0.key]?.types ?? "")" }.joined(separator: ",")
         guard signature != self.signature else { return }
         self.signature = signature
         let shaper = TextShaper.shared
         var nodes: [LayoutGraph.Node] = []
+        var edges: [LayoutGraph.Edge] = []
         var made: [String: PlacedTile] = [:]
+        var edgeLabels: [String: (text: String, width: CGFloat, isInward: Bool, isBeside: Bool)] = [:]
         for module in shownModules {
             let shape = theme.roles[module.role].shape
             let size = theme.tiles.size(for: shape)
             let title = shaper.truncated(module.label, font: theme.labels.titleFont, width: theme.labels.maxWidth)
             let detail = shaper.truncated(detailText(for: module), font: theme.labels.detailFont, width: theme.labels.maxWidth)
             let labelWidth = max(shaper.width(of: title, font: theme.labels.titleFont), shaper.width(of: detail, font: theme.labels.detailFont), theme.labels.minWidth)
-            let nodeSize = CGSize(width: max(size.width, labelWidth), height: theme.tiles.height + theme.tiles.depth + theme.labels.height)
+            var nodeSize = CGSize(width: max(size.width, labelWidth), height: theme.tiles.height + theme.tiles.depth + theme.labels.height)
+            let width = nodeSize.width
+            var edgeNode: LayoutGraph.Node?
+            if let crossing = reading.crossings[module.key] {
+                let text = shaper.truncated(crossing.types, font: theme.labels.detailFont, width: theme.labels.maxWidth)
+                let textWidth = shaper.width(of: text, font: theme.labels.detailFont)
+                // An outlet with nothing under it has room beside it for its arrow and label; the rest get a place.
+                let isBeside = !crossing.isInward && !reading.feeding.contains(module.key)
+                edgeLabels[module.key] = (text, textWidth, crossing.isInward, isBeside)
+                if isBeside {
+                    nodeSize.width = max(width, size.width + theme.edges.arrowLength + theme.edges.labelGap + textWidth)
+                } else {
+                    let node = LayoutGraph.Node(id: PlacedCrossing.node(for: module.key), size: CGSize(width: textWidth, height: nodeSize.height))
+                    edges.append(LayoutGraph.Edge(id: node.id, from: crossing.isInward ? node.id : module.key, to: crossing.isInward ? module.key : node.id))
+                    edgeNode = node
+                    if crossing.isInward { nodes.append(node) }
+                }
+            }
             nodes.append(LayoutGraph.Node(id: module.key, size: nodeSize))
+            if let edgeNode, reading.crossings[module.key]?.isInward == false { nodes.append(edgeNode) }
             made[module.key] = PlacedTile(
-                shape: shape, size: size, frame: CGRect(origin: .zero, size: nodeSize), from: nil,
-                color: theme.roles[module.role].color, title: title, detail: detail
+                shape: shape, size: size, frame: CGRect(origin: .zero, size: nodeSize), labelWidth: width, from: nil,
+                color: color(for: module), title: title, detail: detail
             )
         }
-        let edges = shownLinks.map { LayoutGraph.Edge(id: $0.key, from: $0.from, to: $0.to, input: $0.input) }
+        edges += shownLinks.map { LayoutGraph.Edge(id: $0.key, from: $0.from, to: $0.to, input: $0.input) }
         var layout = LayeredLayout()
         layout.columnAlignment = .leading
         layout.inputSpan = theme.tiles.inputSpan
         // Earlier places as hints, by the middle of each tile.
         let previous = tiles.mapValues { CGPoint(x: $0.frame.midX - shift.dx, y: $0.frame.midY - shift.dy) }
+            .merging(crossingPlaces) { tile, _ in tile }
         let result = layout.layout(LayoutGraph(nodes: nodes, edges: edges), previous: previous)
         // Placed where the Continuum puts it.
         shift = CGVector(dx: origin.x, dy: origin.y)
@@ -533,11 +575,20 @@ public final class PipelineStage {
             }
         }
         tiles = made
+        crossingPlaces = [:]
+        crossings = [:]
+        for (key, label) in edgeLabels {
+            let node = PlacedCrossing.node(for: key)
+            if let place = result.frames[node] { crossingPlaces[node] = CGPoint(x: place.midX, y: place.midY) }
+            crossings[key] = placedCrossing(label.text, width: label.width, isInward: label.isInward, of: key, in: result)
+        }
         order = shownModules.map(\.key)
-        bends = result.bends.mapValues { $0.map(shifted) }
+        bends = Dictionary(shownLinks.map { ($0.key, levelBends(of: $0, in: result).map(shifted)) }, uniquingKeysWith: { first, _ in first })
         backward = result.backward
         bounds = result.bounds.offsetBy(dx: shift.dx, dy: shift.dy)
         wiresNeedRouting = true
+        let advice = reading.groups.compactMap { self.advice(on: $0) }
+        if advice != self.advice { self.advice = advice }
         wireFlows = wireFlows.filter { key, _ in linkIndex[key] != nil }
         tileFlows = tileFlows.filter { key, _ in made[key] != nil }
         if hadTiles {
@@ -548,16 +599,50 @@ public final class PipelineStage {
         }
     }
 
+    /// Where a wire bends: level past the tiles of each column it crosses, with its turns in the gaps between columns, so
+    /// it never runs through a tile or its label. A Tap's line clears its own column too before it turns.
+    private func levelBends(of link: StageLink, in layout: Layout) -> [CGPoint] {
+        let bends = layout.bends[link.key] ?? []
+        guard let column = layout.columns[link.from], let frame = layout.frames[link.from], !layout.backward.contains(link.key) else { return bends }
+        var level = bends.enumerated().flatMap { index, bend in
+            let span = layout.columnSpans[column + 1 + index]
+            return [CGPoint(x: span.lowerBound, y: bend.y), CGPoint(x: span.upperBound, y: bend.y)]
+        }
+        if reading.taps(ofLink: link.key) != nil { level.insert(CGPoint(x: layout.columnSpans[column].upperBound, y: frame.midY), at: 0) }
+        return level
+    }
+
+    /// The arrow at a tile's edge: beside the tile, or for one the layout gave a place out of line with it, running there.
+    private func placedCrossing(_ text: String, width: CGFloat, isInward: Bool, of key: String, in layout: Layout) -> PlacedCrossing {
+        let beside = PlacedCrossing(text, width: width, isInward: isInward, look: theme.edges)
+        guard let place = layout.frames[PlacedCrossing.node(for: key)], let node = layout.frames[key], let column = layout.columns[key],
+              let tile = tiles[key] else { return beside }
+        let drop = place.midY - node.midY
+        // The wires to what's under an outlet leave where its arrow does, so only an inlet's can be beside it.
+        if isInward, abs(drop) < 1 { return beside }
+        let edge = beside.edge(of: CGRect(origin: node.origin, size: tile.size), shape: tile.shape)
+        return PlacedCrossing(
+            text, width: width, isInward: isInward, look: theme.edges,
+            to: CGPoint(x: (isInward ? place.maxX : place.minX) - edge.x, y: drop), bend: layout.columnSpans[column].upperBound - edge.x
+        )
+    }
+
+    /// Its role's colour, or for a Tap, its line's, so it reads as belonging to the module it taps.
+    private func color(for module: StageModule) -> StageColor {
+        reading.taps(with: module.key).map { theme.taps.color(place: $0.place, tangle: $0.tangle) } ?? theme.roles[module.role].color
+    }
+
     private func detailText(for module: StageModule) -> String {
         let graphModule = module.graph
-        // Meep2's own short form says what its parameters mean, where it has one.
-        let parameter = graphModule?.summary ?? graphModule?.parameters.first?.text
+        // Its parameters as they're written, with Meep2's own short form of what the first means, where it has one.
+        let parameters = (graphModule?.parameters ?? []).map { $0.name == nil ? graphModule?.summary ?? $0.text : $0.written }
         // A gate's permissions follow, so `@permission` needn't be shown as well.
         let modifiers = graphModule?.modifiers.filter { $0.name != "permission" }.map { "@\($0.name)" } ?? []
         var parts: [String] = []
-        // An unnamed module's title is its verb and number already.
-        if module.name != nil { parts.append(module.verb) }
-        if let parameter { parts.append(parameter) }
+        // An unnamed module's title is its verb and number already, but not which inflection it is.
+        let inflection = module.inflections.count == 1 && module.inflections[0] != module.verb ? ".\(module.inflections[0])" : ""
+        if module.name != nil || !inflection.isEmpty { parts.append(module.verb + inflection) }
+        parts += parameters.isEmpty ? [graphModule?.summary].compactMap(\.self) : parameters
         parts += modifiers
         // The tile's lock says it's gated; the line says by what.
         if let needs = graphModule?.permissions, !needs.isEmpty { parts.append(needs.joined(separator: " ")) }
@@ -586,12 +671,66 @@ public final class PipelineStage {
                 }
             }
             let kind: StageWire.Kind = backward.contains(link.key) ? .backward : (link.port == .errors ? .errors : .main)
-            routed[link.key] = StageWire(
+            var wire = StageWire(
                 id: link.key, kind: kind, points: WireRouter.route(from: start, to: end, through: through),
                 color: kind == .errors ? theme.wires.errorColor : theme.wires.color
             )
+            if let taps = reading.taps(ofLink: link.key) {
+                wire.color = theme.taps.color(place: taps.place, tangle: taps.tangle)
+                wire.width = theme.taps.width
+                // What's behind it: the canvas, or in the Continuum the pipeline's plate.
+                let behind = sharedCamera == nil ? theme.canvas.background
+                    : theme.canvas.background.mixed(with: theme.continuum.districtFill, by: theme.continuum.districtFill.w).with(alpha: 1)
+                wire.casing = StageWire.Casing(width: theme.taps.casing, inset: theme.taps.casingInset, color: behind)
+            }
+            routed[link.key] = wire
         }
         wires = routed
+    }
+
+    // MARK: The pipeline's edge, and its shape
+
+    /// What crosses the pipeline's edge at a module: an arrow in to an inlet or out of an outlet, with the types it
+    /// carries, and a funnel where the text it brings in from outside goes on.
+    private func drawEdge(of module: StageModule, tile: PlacedTile, face: CGRect, isLit: Bool, into snapshot: inout StageSnapshot) {
+        let tint: StageColor = module.isRemoved ? theme.colors.error.with(alpha: 0.45) : isLit || module.isProposed ? theme.wires.color.mixed(with: tile.color, by: theme.edges.arrowTint)
+            : theme.colors.dimmed.with(alpha: 0.6)
+        let isReadable = camera.scale * theme.labels.detailFont.size >= theme.labels.smallestDetail
+        if let crossing = crossings[module.key] {
+            let edge = crossing.edge(of: face, shape: tile.shape)
+            snapshot.arrows.append(crossing.arrow(id: "\(module.key).\(crossing.isInward ? "in" : "out")", from: edge, color: tint))
+            if isReadable {
+                snapshot.texts.append(StageText(crossing.label, at: crossing.labelOrigin(from: edge), font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
+            }
+        }
+        if isReadable, module.graph?.trust != nil, reading.feeding.contains(module.key) {
+            let edge = CGPoint(x: face.midX + tile.shape.rightEdge(atY: 0, size: tile.size), y: face.midY)
+            snapshot.arrows.append(theme.edges.funnel(id: "\(module.key).outside", at: edge, color: tint.mixed(with: theme.colors.highlight, by: isLit ? 0.3 : 0)))
+        }
+    }
+
+    /// What crosses the pipeline's edge at a module, with every type: nil for one that's neither an inlet nor an outlet.
+    public func crossing(of key: String) -> EdgeCrossing? {
+        rebuildShown()
+        return reading.crossings[key]
+    }
+
+    /// The Taps a hovered tile or wire is one of, and what there is to say about them.
+    public func taps(at hit: StageHit) -> TapGroup? {
+        rebuildShown()
+        switch hit {
+        case .tile(let key): return reading.taps(with: key)
+        case .wire(let key): return reading.taps(ofLink: key)
+        }
+    }
+
+    /// What to say about a group of Taps that has become a tangle.
+    public func advice(on taps: TapGroup) -> DesignAdvice? {
+        guard let text = taps.advice(for: shownModule(taps.tapped)?.label ?? taps.tapped) else { return nil }
+        return DesignAdvice(
+            id: "\(taps.tapped).\(taps.takesErrors ? "errors" : "messages")", module: taps.tapped, text: text,
+            color: theme.taps.color(place: taps.place, tangle: taps.tangle)
+        )
     }
 
     // MARK: Particles
@@ -704,8 +843,14 @@ public final class PipelineStage {
             let face = CGRect(origin: tile.frame.origin, size: tile.size)
             let local = CGPoint(x: world.x - face.midX, y: world.y - face.midY)
             if tile.shape.contains(local, size: tile.size) { return .tile(key) }
-            let label = CGRect(x: tile.frame.minX, y: face.maxY + theme.tiles.depth, width: tile.frame.width, height: theme.labels.height)
+            let label = CGRect(x: tile.frame.minX, y: face.maxY + theme.tiles.depth, width: tile.labelWidth, height: theme.labels.height)
             if label.contains(world) { return .tile(key) }
+            // The types at the pipeline's edge are the tile's too, so its card gives them in full.
+            if let crossing = crossings[key] {
+                let origin = crossing.labelOrigin(from: crossing.edge(of: face, shape: tile.shape))
+                let size = theme.labels.detailFont.size
+                if CGRect(x: origin.x, y: origin.y - size, width: crossing.labelWidth, height: size * 1.4).contains(world) { return .tile(key) }
+            }
         }
         let reach = 5 / camera.scale + 1
         var best: (key: String, distance: CGFloat)?
@@ -905,6 +1050,7 @@ public final class PipelineStage {
             }
         }
         if let proposal { overlay(proposal, liveModules: liveModules, liveLinks: liveLinks) }
+        reading.read(proposal?.graph ?? textGraph?.graph ?? pipeline.graph)
         moduleIndex = Dictionary(shownModules.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
         linkIndex = Dictionary(shownLinks.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -979,6 +1125,9 @@ public final class PipelineStage {
         }
         tiles = Dictionary(tiles.map { (key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         order = order.map(key)
+        crossings = Dictionary(crossings.map { (key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        let nodes = Dictionary(keys.map { (PlacedCrossing.node(for: $0.key), PlacedCrossing.node(for: $0.value)) }, uniquingKeysWith: { a, _ in a })
+        crossingPlaces = Dictionary(crossingPlaces.map { (nodes[$0.key] ?? $0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
         tileFlows = Dictionary(tileFlows.map { (key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         wireFlows = Dictionary(wireFlows.map { (linkKey($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         bends = Dictionary(bends.map { (linkKey($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })

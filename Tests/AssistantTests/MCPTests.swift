@@ -298,6 +298,16 @@ struct ToolTests {
         #expect(json?["modules"]?.array?[1]["role"] == "router")
     }
 
+    @Test func aTangleOfTapsIsDescribedAsTheCanvasSaysIt() async throws {
+        let viewer = try await TestViewer(and: [.tangled])
+        defer { viewer.stop() }
+        let registry = ContinuumTools.registry(for: viewer)
+        let (tangled, _) = try await call(registry, "describe_pipeline", ["address": "meep://sim/tangled"])
+        #expect(tangled?["designAdvice"]?.array == ["Prices has 4 Taps, so their lines turn brown. Their branches could all sit under one Tap Prices."])
+        let (orders, _) = try await call(registry, "describe_pipeline", ["address": "meep://sim/orders"])
+        #expect(orders?["designAdvice"] == nil)
+    }
+
     @Test func aPipelineOnStandbyIsntDescribedAsAFault() async throws {
         var standby = PipelineSpec(name: "greenhouse", modules: [
             .init("Listen", .inlet, name: "Readings", rate: 5), .init("WriteLine", .outlet, from: [0]),

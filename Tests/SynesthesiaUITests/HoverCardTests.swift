@@ -41,6 +41,19 @@ struct HoverCardTests {
         #expect(short.height < card.height)
     }
 
+    @Test func aTangleIsExplainedOnItsCardsAndBesideTheCanvas() async throws {
+        let (stage, session) = try await stage(for: "tangled", pipelines: [.tangled])
+        defer { session.stop() }
+        _ = stage.frame(at: 1, viewSize: CGSize(width: 1200, height: 800))
+        #expect(stage.advice.count == 1)
+        save(try #require(render(HoverCard(hit: .wire("m3>m5"), stage: stage))), as: "card-tap-line")
+        save(try #require(render(HoverCard(hit: .tile("m17"), stage: stage))), as: "card-tap")
+        save(try #require(render(HoverCard(hit: .tile("m1"), stage: stage))), as: "card-inlet")
+        let list = try #require(render(DesignAdviceList(stage: stage).frame(width: 340)))
+        save(list, as: "advice")
+        #expect(list.height > 60)
+    }
+
     @Test func aListenersCardSaysWhatItServesAndWhatItsTrustedWith() async throws {
         var tools = PipelineSpec.ModuleSpec("Listen", .inlet, name: "Tools", rate: 5, address: "http://127.0.0.1:7400/mcp/")
         tools.serves = "mcp"

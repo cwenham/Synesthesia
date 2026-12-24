@@ -53,6 +53,16 @@ struct LayeredLayoutTests {
         }
     }
 
+    @Test func columnsSayHowWideTheyAre() {
+        let layout = LayeredLayout().layout(graph(["a", "b", "c", "d"], [("a", "b"), ("b", "c"), ("c", "d"), ("a", "d")]))
+        #expect(layout.columnSpans.count == 4)
+        for (left, right) in zip(layout.columnSpans, layout.columnSpans.dropFirst()) { #expect(left.upperBound < right.lowerBound) }
+        for (id, column) in layout.columns {
+            let frame = layout.frames[id]!
+            #expect(layout.columnSpans[column].contains(frame.minX) && layout.columnSpans[column].contains(frame.maxX))
+        }
+    }
+
     @Test func aCycleIsBrokenAndSaidToGoBack() {
         let layout = LayeredLayout().layout(graph(["a", "b", "c"], [("a", "b"), ("b", "c"), ("c", "a")]))
         #expect(layout.backward == ["c>a"])

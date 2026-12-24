@@ -69,6 +69,35 @@ struct ContinuumRendererTests {
         #expect(renderer.lastCounts.particles + renderer.lastCounts.streamed > 0)
     }
 
+    /// A Tap's casing is the colour of the plate it's drawn on, so it doesn't show where nothing's crossed.
+    @Test func aTangleIsDrawnOnItsPlate() async throws {
+        let renderer = try #require(StageRenderer())
+        let continuum = Continuum()
+        let host = continuum.add(host: "sim", kind: .simulated)
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), pipelines: [.tangled])
+        let session = HostSession(host: host, settings: .init(leastDetail: .full, replanEvery: .milliseconds(50), rateScale: 0.2)) { link }
+        session.start()
+        defer { session.stop() }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while host.pipeline("tangled")?.links.first?.isCounted != true || host.pipeline("tangled")?.graph == nil {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let canvas = ContinuumStage(continuum: continuum)
+        canvas.show(MeepAddress(host: "sim", pipeline: "tangled"), animated: false)
+        let end = ProcessInfo.processInfo.systemUptime + 1.5
+        while ProcessInfo.processInfo.systemUptime < end {
+            _ = canvas.frame(at: ProcessInfo.processInfo.systemUptime, viewSize: size)
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        let snapshot = canvas.frame(at: ProcessInfo.processInfo.systemUptime, viewSize: size)
+        StageRendererTests().save(try #require(renderer.image(of: snapshot, size: size)), as: "continuum-tangled")
+        #expect(snapshot.arrows.contains { $0.id == "m1.in" }, "the arrows come through to the Continuum")
+        let casing = try #require(snapshot.wires.lazy.compactMap(\.casing).first)
+        #expect(casing.color != snapshot.background && casing.color.w == 1)
+        #expect(canvas.focusedStage?.advice.count == 1)
+    }
+
     /// Flows between hosts and pipelines, and the boundary round the mesh: at the mesh's distance, with hosts as nodes,
     /// and at a host's.
     @Test func flowsAndTheBoundaryAreDrawn() async throws {

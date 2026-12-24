@@ -1,8 +1,8 @@
 # Following Meep2 from phase 7 to December
 
-Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). This is the first round: what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host. What's left is at the end, in the order I'd do it. Nothing is committed; it's on the branch `claude/meep2-december`.
+Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. What's left is at the end, in the order I'd do it.
 
-## What's built
+## The first round
 
 - **Standby.** A pipeline another member of its group runs is loaded here but not started.
   - **Drawn** quiet, with neither the grey nor the dashes of something that has gone. Its state's symbol is a moon, and its card and row say what standby means and whom it follows.
@@ -26,28 +26,47 @@ Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` th
 
 **Also fixed:** hover cards with wrapped text were sized for the text before it wrapped, so their first and last lines spilled over the edges. All the cards now use `WrappedToWidth`.
 
+## The second round: the shared drawing convention
+
+The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code extension's preview does.
+
+![A pipeline with four Taps on Prices: their lines half way to brown, the one on its errors dashed in the pastel they'd otherwise share, and the types each inlet and outlet carries on its arrow](images/december-tangled.jpg)
+
+- **Taps.** The Taps of one module and their lines share a pastel, a different one for each tapped module.
+  - **A tangle turns brown:** past two of a kind, a quarter of the way for each Tap, mixed in OKLCH. Plain Taps and those with `@errors` are counted apart.
+  - **Particles on their lines** take the line's colour. A busy line is covered by its streaks, so the brown wouldn't show otherwise.
+  - **Their lines** pass over the others with an edge in the background's colour, and go round tiles and labels.
+- **Why it's brown** is said at the top left of the canvas, with how to tidy it, and on the cards of the Taps and their lines. Clicking it shows the tapped module. Claude hears the same words, as `designAdvice` in `describe_pipeline`. A proposal that tidies a tangle shows the pastel again before it's accepted.
+- **Arrows in and out.** Each inlet has a short arrow coming in and each outlet one going out, labelled with the message types, which the card gives in full.
+- **Text from outside** has a funnel where it leaves the module that brings it in. The convention doesn't cover this; it's from the hand-over's suggestion.
+- **Copies** have a dashed edge, and lines that carry only errors are dashed.
+- **Under a tile** go all its parameters as written, and its inflection when it can only be one (`Fetch.HTTP`).
+- **Every long wire** now runs level past the tiles it goes by and bends only in the gaps between columns.
+
+**Where it's still different from the convention:**
+
+- **Order and alignment.** The convention keeps children in the order they're written, with each parent level with its first child. The canvas centres a parent on its children and reorders to cut crossings, as built in step 2.
+- **Titles.** An unnamed module is titled `Fetch #3`, as the daemon labels it, with `Fetch.HTTP` on the line below rather than in the title.
+
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
 - **Against that build:** `LiveDaemonTests` and the live language server tests pass, apart from the test of flows between two daemons, which was skipped for want of a second one.
+- **The drawing convention:** `DrawingConventionTests` checks the colours, the arrows, the copies' marks, that no Tap's line runs through a tile or its label, and that a proposal clears the advice. `PipelineSpec.tangled` is a pipeline to see it on.
 
 ## Not checked
 
-- **In the app itself:** I looked at pictures of the cards, but didn't open the app.
+- **In the app itself:** I looked at pictures of the canvas, the cards and the advice, but didn't open the app, so clicking the advice is untried.
+- **The drawing with a real daemon's pipeline:** it's been drawn only from the simulated host. The Taps and types of a captured graph are tested.
 - **A real standby pipeline:** it needs a group of daemons, so standby is tested only with the simulated host and a reply written from the hand-over.
 - **`meep://` and `Replay` against a real daemon:** tested with graphs made in the tests.
 
 ## What's left, in order
 
-1. **The shared drawing convention** (`docs/drawing-pipelines.md` in Meep2).
-   - **Taps:** a pastel shared by one module's Taps, going brown past two of a kind, with a sentence saying why and how to fix it.
-   - **Message types** on the arrows into inlets and out of outlets.
-   - **Copies** with a dashed edge.
-   - **Text from outside** marked on the canvas, not only on the card.
-2. **Groups of daemons** (`GET /raft`): the leader, voters and witnesses on the hosts, and who runs a standby pipeline.
-3. **Saved state and machines** (`/pipelines/{name}/state`, `/machines`), read-only at first. Issued credentials need `meep.state.read`, which the settings' Auto tab doesn't ask for yet.
-4. **Versions:** `2.0.N` now differs between builds, so the C# pane can say when another host's build isn't this Mac's.
-5. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
-6. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
+1. **Groups of daemons** (`GET /raft`): the leader, voters and witnesses on the hosts, and who runs a standby pipeline.
+2. **Saved state and machines** (`/pipelines/{name}/state`, `/machines`), read-only at first. Issued credentials need `meep.state.read`, which the settings' Auto tab doesn't ask for yet.
+3. **Versions:** `2.0.N` now differs between builds, so the C# pane can say when another host's build isn't this Mac's.
+4. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
+5. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
 
 Two gaps are Meep2's to fill: prompts 11 and 12 in [meep2-prompts.md](meep2-prompts.md).

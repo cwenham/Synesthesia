@@ -144,7 +144,7 @@ struct Tile {
     float2 halfSize;
     float flash;
     int shape;
-    int flags;          // 1 hovered, 2 selected, 4 dimmed, 8 ghost, 16 gated, 32 denying
+    int flags;          // 1 hovered, 2 selected, 4 dimmed, 8 ghost, 16 gated, 32 denying, 64 copy
     float depth;
 };
 
@@ -265,6 +265,16 @@ float2 lockCentre(int shape, float2 h) {
 }
 float stroke(float d, float width, float px) { return clamp(0.5 - (abs(d) - width * 0.5) / px, 0.0, 1.0); }
 
+/// Where along a tile's outline `p` is, for cutting it into dashes: a coordinate that runs along every edge of the shape, so
+/// no edge comes out solid. World units.
+float dashPlace(float2 p, int shape, float2 h) {
+    if (shape == 1) return atan2(p.y, p.x) * h.x;
+    if (shape == 2) return abs(p.x) - p.y;
+    if (shape == 3) return p.x - abs(p.y);
+    if (shape == 4) return p.x + abs(p.y);
+    return p.x - p.y;
+}
+
 fragment float4 tile_shadow_fragment(TileOut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
                                      constant Tile* tiles [[buffer(1)]], constant TileLook& look [[buffer(3)]]) {
     Tile t = tiles[in.index];
@@ -306,11 +316,10 @@ fragment float4 tile_fragment(TileOut in [[stage_in]], constant Uniforms& u [[bu
     }
     float selectedLine = selected ? line * look.selectedOutlineScale : line;
     if (ghost) {
-        // Not running yet, or being mended: a faint face, and an outline of dashes, cut by diagonal bands in world
-        // units so they keep their spacing on every shape.
+        // Not running yet, or being mended: a faint face, and an outline of dashes.
         float3 faceColor = background.rgb * 1.15 + color * 0.04;
         result = over(result, premultiply(faceColor, look.ghostFaceOpacity * fill(face, px)));
-        float dash = step(1.0 - look.ghostDashDuty, fract((in.local.x - in.local.y) / look.ghostDashLength));
+        float dash = step(1.0 - look.ghostDashDuty, fract(dashPlace(in.local, t.shape, t.halfSize) / look.ghostDashLength));
         result = over(result, premultiply(color, dash * stroke(face, selected ? selectedLine : line * 1.2, px)));
         return result;
     }
@@ -325,7 +334,9 @@ fragment float4 tile_fragment(TileOut in [[stage_in]], constant Uniforms& u [[bu
     float3 faceColor = background.rgb * look.faceLift + t.color.rgb * look.faceTint + look.flashColor.rgb * t.flash * look.flashFaceTint;
     result = over(result, premultiply(faceColor, fill(face, px)));
     result = over(result, premultiply(color, look.bevelOpacity * stroke(face + look.bevelInset, line * 0.6, px)));
-    result = over(result, premultiply(color, stroke(face, selectedLine, px)));
+    // A copy's edge is dashed, cut as a ghost's is; it keeps its depth and shadow, which a ghost hasn't.
+    float solid = (t.flags & 64) != 0 ? step(1.0 - look.ghostDashDuty, fract(dashPlace(in.local, t.shape, t.halfSize) / look.ghostDashLength)) : 1.0;
+    result = over(result, premultiply(color, solid * stroke(face, selectedLine, px)));
     // A gated module's lock, in its colour, or the error colour while it's refusing; left out when too small to read.
     if ((t.flags & 16) != 0) {
         float size = min(t.halfSize.x, t.halfSize.y) * (t.shape == 0 || t.shape == 1 ? 0.8 : 0.55);
@@ -387,7 +398,7 @@ fragment float4 wire_fragment(SegmentOut in [[stage_in]], constant Uniforms& u [
     float along = clamp(in.local.x, 0.0, in.length);
     float d = length(float2(in.local.x - along, in.local.y));
     float coverage = clamp(0.5 - (d - in.halfWidth) / px, 0.0, 1.0);
-    if (s.kind == 2) {
+    if (s.kind == 1 || s.kind == 2) {
         float dash = fract((s.along + in.local.x) / max(dashes.x, 0.5));
         coverage *= step(dash, dashes.y);
     } else if (s.kind == 3) {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import simd
 
 /// A colour as the renderer takes it: red, green, blue and alpha from 0 to 1, not premultiplied.
@@ -8,6 +9,25 @@ extension StageColor {
     /// From a hex value such as `0x39D5FF`.
     public init(hex: UInt32, alpha: Float = 1) {
         self.init(Float((hex >> 16) & 0xFF) / 255, Float((hex >> 8) & 0xFF) / 255, Float(hex & 0xFF) / 255, alpha)
+    }
+
+    /// From OKLCH, where equal steps look equal: `lightness` and `chroma` as CSS gives them, and `hue` in degrees. A
+    /// colour sRGB can't show is brought to the nearest edge of each channel.
+    public init(lightness: Double, chroma: Double, hue: Double, alpha: Float = 1) {
+        let radians = hue * .pi / 180
+        let (a, b) = (chroma * cos(radians), chroma * sin(radians))
+        let l = pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3)
+        let m = pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3)
+        let s = pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3)
+        func channel(_ linear: Double) -> Float {
+            let encoded = linear <= 0.0031308 ? 12.92 * linear : 1.055 * pow(linear, 1 / 2.4) - 0.055
+            return Float(Swift.min(Swift.max(encoded, 0), 1))
+        }
+        self.init(
+            channel(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+            channel(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+            channel(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), alpha
+        )
     }
 
     public func with(alpha: Float) -> StageColor { StageColor(x, y, z, alpha) }
@@ -49,11 +69,15 @@ public struct StageTile: Sendable, Equatable {
     public var isGated: Bool
     /// Refusing messages at its gate now: its lock is drawn in the error colour.
     public var isDenying: Bool
+    /// A copy that `Distribute` made of another module: drawn as its original is, with a dashed edge.
+    public var isCopy: Bool
 
     public init(
         id: String, shape: TileShape, frame: CGRect, color: StageColor, flash: Float = 0, isHovered: Bool = false,
-        isSelected: Bool = false, isDimmed: Bool = false, isGhost: Bool = false, isGated: Bool = false, isDenying: Bool = false
+        isSelected: Bool = false, isDimmed: Bool = false, isGhost: Bool = false, isGated: Bool = false, isDenying: Bool = false,
+        isCopy: Bool = false
     ) {
+        self.isCopy = isCopy
         self.isGated = isGated
         self.isDenying = isDenying
         self.id = id
@@ -72,7 +96,7 @@ public struct StageTile: Sendable, Equatable {
 public struct StageWire: Sendable, Equatable {
     public enum Kind: Int32, Sendable {
         case main = 0
-        /// Carries only errors, to a module with `@errors`.
+        /// Carries only errors, to a module with `@errors`: dashed.
         case errors = 1
         /// Goes back against the flow, closing a cycle.
         case backward = 2
@@ -91,6 +115,17 @@ public struct StageWire: Sendable, Equatable {
     public var isHovered: Bool
     /// Its width in pixels at 1×, when not the theme's for wires, such as a flow's, which grows with its rate.
     public var width: Float?
+    /// What keeps it apart from the wires it crosses, if anything.
+    public var casing: Casing?
+
+    /// An edge either side of a wire in the colour of what's behind it, so it reads as passing over what it crosses.
+    public struct Casing: Sendable, Equatable {
+        /// The edge's width on each side, in pixels at 1×.
+        public var width: Float
+        /// How far from the wire's ends it starts, in world units, so it doesn't cut the wires that share its end.
+        public var inset: CGFloat
+        public var color: StageColor
+    }
 
     public var length: CGFloat { lengths.last ?? 0 }
 
@@ -278,6 +313,9 @@ public struct StageSnapshot: Sendable {
     public var regions: [StageRegion] = []
     public var tiles: [StageTile] = []
     public var wires: [StageWire] = []
+    /// Arrows and marks at the pipeline's edge, drawn over the wires: messages coming in to an inlet or going out of an
+    /// outlet, and where text from outside comes in. They aren't links, so nothing finds them as wires.
+    public var arrows: [StageWire] = []
     /// Streams along wires, drawn under the tiles.
     public var streams: [ParticleStream] = []
     /// Particles placed one by one, drawn under the tiles.

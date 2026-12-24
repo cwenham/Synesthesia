@@ -49,10 +49,13 @@ public struct Layout: Sendable, Equatable {
     public var backward: Set<String>
     /// Each node's column, counting from 0 at the left.
     public var columns: [String: Int]
+    /// Where each column starts and ends across the layout, so an edge can run level past the nodes in it and bend only
+    /// in the gaps between columns.
+    public var columnSpans: [ClosedRange<CGFloat>]
     /// The frames' bounds, from (0, 0).
     public var bounds: CGRect
 
-    public static let empty = Layout(frames: [:], bends: [:], backward: [], columns: [:], bounds: .zero)
+    public static let empty = Layout(frames: [:], bends: [:], backward: [], columns: [:], columnSpans: [], bounds: .zero)
 }
 
 /// A layered (Sugiyama-style) layout, flowing left to right: sources in the first column, each node a column after
@@ -156,6 +159,8 @@ private struct Work {
     var inputCount: [Int] = []
     var inputSpan: CGFloat?
     var inputSpacing: CGFloat = 14
+    /// Each column's left and right edges, once placed.
+    var columnSpans: [ClosedRange<CGFloat>] = []
 
     static func positions(of columns: [[Int]], count: Int) -> [Int] {
         var position = [Int](repeating: 0, count: count)
@@ -457,6 +462,7 @@ private struct Work {
         var x: CGFloat = 0
         for (number, column) in columns.enumerated() {
             let width = column.map { vertices[$0].size.width }.max() ?? 0
+            columnSpans.append(x...(x + width))
             for vertex in column {
                 // Bends go through the middle of a column, whatever the alignment.
                 let leading = alignment == .leading && !vertices[vertex].isBend
@@ -551,6 +557,7 @@ private struct Work {
         }
         return Layout(
             frames: frames, bends: bends, backward: backward, columns: columnOf,
+            columnSpans: columnSpans.map { ($0.lowerBound + shift.x)...($0.upperBound + shift.x) },
             bounds: CGRect(origin: .zero, size: bounds.isNull ? .zero : bounds.size)
         )
     }

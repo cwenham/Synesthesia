@@ -432,6 +432,8 @@ public struct PipelineSpec: Sendable {
         public var summary: String?
         /// The module Distribute made it a copy of, by index.
         public var copyOf: Int?
+        /// The types of the messages it makes; nil for what its verb usually does.
+        public var emits: [String]?
         /// For a Listen, the protocol it serves, such as `mcp`, and the name of the secret that opens it.
         public var serves: String?
         public var token: String?
@@ -498,8 +500,10 @@ public struct PipelineSpec: Sendable {
             GraphModule(
                 key: "m\(index + 1)", number: index + 1, module: label(index), verb: module.verb, role: module.role,
                 inflections: [module.inflection],
-                span: GraphSpan(file: path, startLine: index + 1, startColumn: 1, endLine: index + 1, endColumn: 20),
-                name: module.name, under: module.from.first.map { "m\($0 + 1)" }, copyOf: module.copyOf.map { "m\($0 + 1)" },
+                parameters: module.role == .tap ? module.from.map { GraphParameter(text: label($0), span: span(index)) } : [],
+                span: span(index),
+                // A Tap is written at the start of a line of its own, not under what it taps.
+                name: module.name, under: module.role == .tap ? nil : module.from.first.map { "m\($0 + 1)" }, copyOf: module.copyOf.map { "m\($0 + 1)" },
                 permissions: module.permissions, trust: module.graphTrust, summary: module.summary
             )
         }
@@ -507,12 +511,32 @@ public struct PipelineSpec: Sendable {
             module.from.enumerated().map { input, from in
                 GraphLink(
                     from: "m\(from + 1)", to: "m\(index + 1)", input: input + 1, port: module.errorsOnly ? .errors : .main,
-                    types: module.errorsOnly ? ["ErrorMessage"] : ["ErrorMessage", "Message"]
+                    types: module.errorsOnly ? ["ErrorMessage"] : ["ErrorMessage"] + types(from: from).subtracting(["ErrorMessage"]).sorted()
                 )
             }
         }
         return PipelineGraph(name: name, path: path, version: version, modules: graphModules, links: links)
     }
+
+    private func span(_ index: Int) -> GraphSpan {
+        GraphSpan(file: path, startLine: index + 1, startColumn: 1, endLine: index + 1, endColumn: 20)
+    }
+
+    /// The message types a module sends on: its own, or for one that passes on what it's given, those it's given.
+    private func types(from index: Int, past seen: Set<Int> = []) -> Set<String> {
+        let module = modules[index]
+        if let emits = module.emits { return Set(emits) }
+        if module.errorsOnly, module.role != .step { return ["ErrorMessage"] }
+        guard [.filter, .tap, .router, .outlet].contains(module.role), !module.from.isEmpty, !seen.contains(index) else {
+            return [Self.emitted[module.verb, default: "Message"]]
+        }
+        return module.from.reduce(into: []) { $0.formUnion(types(from: $1, past: seen.union([index]))) }
+    }
+
+    /// What Meep's own verbs emit, for those the demos use.
+    private static let emitted = [
+        "Listen": "HttpRequest", "Fetch": "HttpResponse", "Interval": "Tick", "Read": "FileText", "Batch": "Batched", "Classify": "ClassifiedMessage",
+    ]
 
     func label(_ index: Int) -> String {
         modules[index].name ?? "\(modules[index].verb) #\(index + 1)"
@@ -663,6 +687,38 @@ public struct PipelineSpec: Sendable {
     /// Four pipelines of different shapes and speeds, for a host called `simulated`, with flows between them and
     /// endpoints outside Meep: clients of its Listens, APIs its Fetches and Sends reach, another Meep it doesn't know,
     /// and clients past a Listen's limit.
+    /// A pipeline that's grown untidy, for seeing how a drawing says so: four Taps on Prices, one on its errors, and one on
+    /// Orders over a Distribute with two copies of its branch.
+    public static let tangled: PipelineSpec = {
+        var modules = [
+            ModuleSpec("Listen", .inlet, name: "Orders", rate: 60, address: "http://0.0.0.0:8443/orders/"),
+            ModuleSpec("Where", .filter, name: "Valid", from: [0], passes: 0.9),
+            ModuleSpec("Fetch", .step, name: "Prices", from: [1], fails: 0.02, address: "https://prices.example.com/v2/{msg.Sku}"),
+            ModuleSpec("Send", .outlet, name: "Reply", from: [2]),
+            ModuleSpec("Tap", .tap, from: [2]),
+            ModuleSpec("Batch", .step, name: "Minutes", from: [4], passes: 0.1),
+            ModuleSpec("Save", .outlet, name: "Totals", from: [5]),
+            ModuleSpec("Tap", .tap, from: [2]),
+            ModuleSpec("Where", .filter, name: "Large", from: [7], passes: 0.1),
+            ModuleSpec("Send", .outlet, name: "Alerts", from: [8], address: "https://hooks.example.com/alerts"),
+            ModuleSpec("Tap", .tap, from: [2]),
+            ModuleSpec("WriteLine", .outlet, from: [10]),
+            ModuleSpec("Tap", .tap, from: [2]),
+            ModuleSpec("Save", .outlet, name: "Archive", from: [12]),
+            ModuleSpec("Tap", .tap, from: [2], errorsOnly: true),
+            ModuleSpec("WriteLine", .outlet, name: "Problems", from: [14]),
+            ModuleSpec("Tap", .tap, from: [0]),
+            ModuleSpec("Distribute", .router, from: [16]),
+            ModuleSpec("Where", .filter, name: "Page", from: [17]),
+            ModuleSpec("Save", .outlet, name: "Shown", from: [18]),
+            ModuleSpec("Where", .filter, name: "Page", from: [17]),
+            ModuleSpec("Save", .outlet, name: "Shown", from: [20]),
+        ]
+        modules[20].copyOf = 18
+        modules[21].copyOf = 19
+        return PipelineSpec(name: "tangled", modules: modules)
+    }()
+
     public static let demo: [PipelineSpec] = {
         let me = SimulatedHost.id(for: "simulated")
         let stranger = "7c3e9a1b-5d2f-4e8a-9b6c-0d1e2f3a4b5c"

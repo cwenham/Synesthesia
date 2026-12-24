@@ -22,11 +22,18 @@ public struct Theme: Sendable, Equatable, Codable {
     public var continuum: ContinuumLook
     /// Flows between pipelines and hosts, and the boundary's endpoints.
     public var flows: FlowLook
+    /// Taps and their lines, whose colours say how tangled they are.
+    public var taps: TapLook
+    /// What's drawn where messages cross the pipeline's edge.
+    public var edges: EdgeLook
 
     public init(
         name: String, canvas: Canvas, starfield: Starfield, roles: Roles, colors: Colors, tiles: Tiles, wires: Wires,
-        particles: Particles, labels: Labels, continuum: ContinuumLook = .standard, flows: FlowLook = .standard
+        particles: Particles, labels: Labels, continuum: ContinuumLook = .standard, flows: FlowLook = .standard,
+        taps: TapLook = .standard, edges: EdgeLook = .standard
     ) {
+        self.taps = taps
+        self.edges = edges
         self.continuum = continuum
         self.flows = flows
         self.name = name
@@ -213,7 +220,8 @@ public struct Theme: Sendable, Equatable, Codable {
         public var hoveredWidth: Float
         /// How far a hovered wire is lightened toward the highlight.
         public var hoverLighten: Float
-        /// A wire going back against the flow is dashed: its dashes' length in world units, and how much is drawn.
+        /// A wire going back against the flow, or carrying only errors, is dashed: its dashes' length in world units, and
+        /// how much is drawn.
         public var dashLength: Float
         public var dashDuty: Float
     }
@@ -359,6 +367,61 @@ public struct FlowLook: Sendable, Equatable, Codable {
     }
 }
 
+/// How Taps and their lines look, by the convention Meep2's drawings share (`docs/drawing-pipelines.md` there): the Taps
+/// of one module share a pastel of their own, which turns a dull brown as they become a tangle, so a design worth tidying
+/// looks it. Brown is kept for that one meaning. Colours are in OKLCH, so the change looks even.
+public struct TapLook: Sendable, Equatable, Codable {
+    public var pastelLightness: Double
+    public var pastelChroma: Double
+    public var brownLightness: Double
+    public var brownChroma: Double
+    public var brownHue: Double
+    /// The first tapped module's hue in degrees, and the step to the next one's: the golden angle, so neighbours differ.
+    public var firstHue: Double
+    public var hueStep: Double
+    /// Their lines' width in pixels at 1×, and the edge in the background's colour that keeps them apart where they cross.
+    public var width: Float
+    public var casing: Float
+    /// How far from a line's ends its casing starts, in world units.
+    public var casingInset: CGFloat
+
+    public static let standard = TapLook(
+        pastelLightness: 0.84, pastelChroma: 0.11, brownLightness: 0.5, brownChroma: 0.05, brownHue: 55,
+        firstHue: 160, hueStep: 137.508, width: 1.6, casing: 3, casingInset: 30
+    )
+
+    /// The colour of the Taps on the `place`th tapped module, from 0, gone `tangle` of the way from pastel to brown.
+    public func color(place: Int, tangle: Double) -> StageColor {
+        let hue = (firstHue + Double(place) * hueStep).truncatingRemainder(dividingBy: 360)
+        let t = min(max(tangle, 0), 1)
+        // The short way round to brown.
+        let turn = (brownHue - hue + 540).truncatingRemainder(dividingBy: 360) - 180
+        return StageColor(
+            lightness: pastelLightness + (brownLightness - pastelLightness) * t,
+            chroma: pastelChroma + (brownChroma - pastelChroma) * t, hue: hue + turn * t
+        )
+    }
+}
+
+/// What's drawn where messages cross a pipeline's edge: a short arrow into an inlet or out of an outlet, labelled with
+/// the message types it carries, and a funnel where text comes in from outside. Sizes are in world units.
+public struct EdgeLook: Sendable, Equatable, Codable {
+    public var arrowLength: CGFloat
+    public var arrowHead: CGFloat
+    /// Between an arrow and its label, and from the arrow's middle down to the label's baseline.
+    public var labelGap: CGFloat
+    public var labelDrop: CGFloat
+    /// How far an arrow's colour goes from the wires' toward its tile's.
+    public var arrowTint: Float
+    /// The funnel's length, and how far it sits from the tile it's beside.
+    public var funnelSize: CGFloat
+    public var funnelGap: CGFloat
+
+    public static let standard = EdgeLook(
+        arrowLength: 34, arrowHead: 5, labelGap: 7, labelDrop: 4, arrowTint: 0.7, funnelSize: 12, funnelGap: 9
+    )
+}
+
 // MARK: The standard theme
 
 extension Theme {
@@ -418,12 +481,13 @@ extension Theme {
 
     /// What decides where tiles go: when it changes, the pipeline is laid out again.
     var layoutMetrics: LayoutMetrics {
-        LayoutMetrics(tiles: tiles, labels: labels, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.tap, roles.router, roles.unknown].map(\.shape))
+        LayoutMetrics(tiles: tiles, labels: labels, edges: edges, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.tap, roles.router, roles.unknown].map(\.shape))
     }
 
     struct LayoutMetrics: Equatable {
         var tiles: Tiles
         var labels: Labels
+        var edges: EdgeLook
         var shapes: [TileShape]
     }
 }

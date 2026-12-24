@@ -465,6 +465,7 @@ public final class ContinuumStage {
             let drawn = stage.frame(at: time, viewSize: viewSize)
             snapshot.tiles += drawn.tiles
             snapshot.wires += drawn.wires
+            snapshot.arrows += drawn.arrows
             snapshot.streams += drawn.streams
             snapshot.particles += drawn.particles
             snapshot.overStreams += drawn.overStreams
