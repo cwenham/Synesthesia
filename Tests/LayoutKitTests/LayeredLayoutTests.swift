@@ -134,6 +134,68 @@ struct LayeredLayoutTests {
         #endif
     }
 
+    // MARK: As written
+
+    private var written: LayeredLayout {
+        var layout = LayeredLayout()
+        layout.arrangement = .written
+        return layout
+    }
+
+    @Test func aParentIsLevelWithItsFirstChild() {
+        let tree = graph(["r", "a", "a1", "a2", "b", "b1"], [("r", "a"), ("a", "a1"), ("a", "a2"), ("r", "b"), ("b", "b1")])
+        let rows = written.layout(tree).frames.mapValues(\.midY)
+        #expect(rows["r"] == rows["a"] && rows["a"] == rows["a1"])
+        #expect(rows["b"] == rows["b1"])
+        #expect(rows["a1"]! < rows["a2"]! && rows["a2"]! < rows["b"]!, "a branch goes below all of the one before it")
+    }
+
+    @Test func writtenOrderIsKeptWhateverItCrosses() {
+        let crossed = graph(["a", "b", "y", "x"], [("a", "x"), ("b", "y")])
+        let earlier = ["a": CGPoint(x: 50, y: 500)]
+        let layout = written.layout(crossed, previous: earlier)
+        #expect(layout.frames["a"]!.midY < layout.frames["b"]!.midY, "and wherever they were before")
+        #expect(layout.frames["a"]!.midY == layout.frames["x"]!.midY)
+        #expect(layout.frames["b"]!.midY == layout.frames["y"]!.midY)
+    }
+
+    @Test func aTapStartsATreeOfItsOwn() {
+        var tapped = graph(["s", "a", "b", "t", "u"], [("s", "a"), ("s", "b"), ("t", "u")])
+        tapped.edges.append(.init(id: "s>t", from: "s", to: "t", startsTree: true))
+        let layout = written.layout(tapped)
+        #expect(layout.columns["t"] == 1, "it's still to the right of what it taps")
+        #expect(layout.frames["t"]!.minY > layout.frames["b"]!.maxY)
+        // One on a module with nothing under it goes level with it.
+        var leaf = graph(["s", "a", "t"], [("s", "a")])
+        leaf.edges.append(.init(id: "a>t", from: "a", to: "t", startsTree: true))
+        let level = written.layout(leaf).frames
+        #expect(level["t"]!.midY == level["a"]!.midY)
+    }
+
+    @Test func whatSeveralFeedIsLevelWithTheFirst() {
+        let merge = graph(["a", "a1", "a2", "b", "m"], [("a", "a1"), ("a1", "a2"), ("a2", "m"), ("b", "m")])
+        let rows = written.layout(merge).frames.mapValues(\.midY)
+        #expect(Set([rows["a"], rows["a1"], rows["a2"], rows["m"]]).count == 1)
+        #expect(rows["b"]! > rows["a"]!)
+        // An edge that goes past a branch has room to itself.
+        let long = written.layout(graph(["r", "a", "b", "c", "m"], [("r", "a"), ("a", "b"), ("b", "c"), ("c", "m"), ("a", "m")]))
+        let bends = long.bends["a>m"]!
+        #expect(bends.count == 2 && bends.allSatisfy { bend in long.frames.values.allSatisfy { !$0.insetBy(dx: 0, dy: -6).contains(bend) } })
+    }
+
+    @Test(arguments: [3, 7, 11, 19])
+    func nothingWrittenOverlaps(seed: Int) {
+        let random = randomGraph(nodes: 24, edges: 34, seed: seed)
+        let layout = written.layout(random)
+        #expect(layout == written.layout(random))
+        #expect(layout.frames.count == random.nodes.count && layout.bounds.origin == .zero)
+        let frames = Array(layout.frames.values)
+        for i in frames.indices {
+            for j in frames.indices where j > i { #expect(!frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j]), "seed \(seed)") }
+            for bend in layout.bends.values.joined() { #expect(!frames[i].contains(bend), "seed \(seed)") }
+        }
+    }
+
     // MARK: Helpers
 
     /// Crossings between straight segments from centre to centre through the bends.

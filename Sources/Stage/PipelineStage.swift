@@ -517,6 +517,8 @@ public final class PipelineStage {
         let shaper = TextShaper.shared
         var nodes: [LayoutGraph.Node] = []
         var edges: [LayoutGraph.Edge] = []
+        // Arrows out come after what's written under their outlets, so the first child is the one that's level.
+        var outward: [LayoutGraph.Node] = []
         var made: [String: PlacedTile] = [:]
         var edgeLabels: [String: (text: String, width: CGFloat, isInward: Bool, isBeside: Bool)] = [:]
         for module in shownModules {
@@ -527,7 +529,6 @@ public final class PipelineStage {
             let labelWidth = max(shaper.width(of: title, font: theme.labels.titleFont), shaper.width(of: detail, font: theme.labels.detailFont), theme.labels.minWidth)
             var nodeSize = CGSize(width: max(size.width, labelWidth), height: theme.tiles.height + theme.tiles.depth + theme.labels.height)
             let width = nodeSize.width
-            var edgeNode: LayoutGraph.Node?
             if let crossing = reading.crossings[module.key] {
                 let text = shaper.truncated(crossing.types, font: theme.labels.detailFont, width: theme.labels.maxWidth)
                 let textWidth = shaper.width(of: text, font: theme.labels.detailFont)
@@ -539,19 +540,23 @@ public final class PipelineStage {
                 } else {
                     let node = LayoutGraph.Node(id: PlacedCrossing.node(for: module.key), size: CGSize(width: textWidth, height: nodeSize.height))
                     edges.append(LayoutGraph.Edge(id: node.id, from: crossing.isInward ? node.id : module.key, to: crossing.isInward ? module.key : node.id))
-                    edgeNode = node
-                    if crossing.isInward { nodes.append(node) }
+                    if crossing.isInward { nodes.append(node) } else { outward.append(node) }
                 }
             }
             nodes.append(LayoutGraph.Node(id: module.key, size: nodeSize))
-            if let edgeNode, reading.crossings[module.key]?.isInward == false { nodes.append(edgeNode) }
             made[module.key] = PlacedTile(
                 shape: shape, size: size, frame: CGRect(origin: .zero, size: nodeSize), labelWidth: width, from: nil,
                 color: color(for: module), title: title, detail: detail
             )
         }
-        edges += shownLinks.map { LayoutGraph.Edge(id: $0.key, from: $0.from, to: $0.to, input: $0.input) }
+        nodes += outward
+        edges += shownLinks.map { link in
+            // A Tap listens to a module from a tree of its own, unless it's written under it.
+            let tap = moduleIndex[link.to].map { shownModules[$0] }.flatMap { $0.role == .tap ? $0 : nil }
+            return LayoutGraph.Edge(id: link.key, from: link.from, to: link.to, input: link.input, startsTree: tap != nil && tap?.graph?.under != link.from)
+        }
         var layout = LayeredLayout()
+        layout.arrangement = theme.arrangement
         layout.columnAlignment = .leading
         layout.inputSpan = theme.tiles.inputSpan
         // Earlier places as hints, by the middle of each tile.
@@ -1083,10 +1088,12 @@ public final class PipelineStage {
             shown.isProposed = !linksBefore.contains(link.key)
             return shown
         }
-        for old in shownModules where !after.contains(old.key) {
+        for (index, old) in shownModules.enumerated() where !after.contains(old.key) {
             var removed = old
             removed.isRemoved = true
-            modules.append(removed)
+            // After the one it followed, which is there by now, since order decides where tiles go.
+            let place = index == 0 ? nil : modules.firstIndex { $0.key == shownModules[index - 1].key }
+            modules.insert(removed, at: place.map { $0 + 1 } ?? 0)
         }
         let kept = Set(modules.map(\.key))
         for old in shownLinks where !links.contains(where: { $0.key == old.key }) && kept.contains(old.from) && kept.contains(old.to)

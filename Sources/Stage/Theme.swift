@@ -1,4 +1,5 @@
 import CoreGraphics
+import LayoutKit
 import MeepClient
 
 /// How the canvas looks: every colour, size, shape and effect the stage and its renderer draw with, in one value.
@@ -26,12 +27,15 @@ public struct Theme: Sendable, Equatable, Codable {
     public var taps: TapLook
     /// What's drawn where messages cross the pipeline's edge.
     public var edges: EdgeLook
+    /// Whether tiles are arranged as their text is written, which Meep2's drawings share, or to cross the fewest wires.
+    public var arrangement: LayeredLayout.Arrangement
 
     public init(
         name: String, canvas: Canvas, starfield: Starfield, roles: Roles, colors: Colors, tiles: Tiles, wires: Wires,
         particles: Particles, labels: Labels, continuum: ContinuumLook = .standard, flows: FlowLook = .standard,
-        taps: TapLook = .standard, edges: EdgeLook = .standard
+        taps: TapLook = .standard, edges: EdgeLook = .standard, arrangement: LayeredLayout.Arrangement = .written
     ) {
+        self.arrangement = arrangement
         self.taps = taps
         self.edges = edges
         self.continuum = continuum
@@ -311,9 +315,12 @@ public struct ContinuumLook: Sendable, Equatable, Codable {
         spare: StageColor(hex: 0x6CFF8E), meterTrack: StageColor(hex: 0x2A2F3A),
         hostTitleFont: StageFont(size: 17, weight: .semibold), titleFont: StageFont(size: 14, weight: .semibold),
         detailFont: StageFont(size: 11.5, weight: .medium, monospacedDigits: true),
-        hostCorner: 40, districtCorner: 22, districtPadding: 36, districtHeader: 76, hostPadding: 70, hostHeader: 70,
+        hostCorner: 40, districtCorner: 22, districtPadding: 36, districtHeader: 110, hostPadding: 70, hostHeader: 70,
         districtGap: 80, hostGap: 520, tilesFrom: 0.11, nodeBelow: 120, nodeSize: 56
     )
+
+    /// How far below the top of a pipeline's plate its tiles start.
+    public var districtTop: CGFloat { districtHeader + districtPadding * 0.6 }
 
     /// A plate's colour for a load from 0 (idle) to 1 (at its limit).
     public func heat(_ load: Double) -> StageColor {
@@ -481,10 +488,11 @@ extension Theme {
 
     /// What decides where tiles go: when it changes, the pipeline is laid out again.
     var layoutMetrics: LayoutMetrics {
-        LayoutMetrics(tiles: tiles, labels: labels, edges: edges, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.tap, roles.router, roles.unknown].map(\.shape))
+        LayoutMetrics(arrangement: arrangement, tiles: tiles, labels: labels, edges: edges, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.tap, roles.router, roles.unknown].map(\.shape))
     }
 
     struct LayoutMetrics: Equatable {
+        var arrangement: LayeredLayout.Arrangement
         var tiles: Tiles
         var labels: Labels
         var edges: EdgeLook

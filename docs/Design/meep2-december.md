@@ -42,21 +42,21 @@ The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code exte
 - **Copies** have a dashed edge, and lines that carry only errors are dashed.
 - **Under a tile** go all its parameters as written, and its inflection when it can only be one (`Fetch.HTTP`).
 - **Every long wire** now runs level past the tiles it goes by and bends only in the gaps between columns.
+- **Order and alignment.** Children are in the order they're written, each module is level with its first child, and each tree is below the one before it. A Tap starts a tree of its own, no higher than what it taps.
+  - **The old way** is still there, in Settings › Canvas › Arrange modules: "To cross fewer wires" centres each module on its children and may reorder them.
+  - **A pipeline's first row** is now always full, so there's more room above it for the pipeline's name and figures. Zoomed out, they share one line, so they don't cover it.
 
-**Where it's still different from the convention:**
-
-- **Order and alignment.** The convention keeps children in the order they're written, with each parent level with its first child. The canvas centres a parent on its children and reorders to cut crossings, as built in step 2.
-- **Titles.** An unnamed module is titled `Fetch #3`, as the daemon labels it, with `Fetch.HTTP` on the line below rather than in the title.
+**Where it's still different from the convention:** an unnamed module is titled `Fetch #3`, as the daemon labels it, with `Fetch.HTTP` on the line below rather than in the title.
 
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
 - **Against that build:** `LiveDaemonTests` and the live language server tests pass, apart from the test of flows between two daemons, which was skipped for want of a second one.
-- **The drawing convention:** `DrawingConventionTests` checks the colours, the arrows, the copies' marks, that no Tap's line runs through a tile or its label, and that a proposal clears the advice. `PipelineSpec.tangled` is a pipeline to see it on.
+- **The drawing convention:** `DrawingConventionTests` checks the colours, the arrows, the copies' marks, that no Tap's line runs through a tile or its label, that tiles are in the order they're written, and that a proposal clears the advice. `PipelineSpec.tangled` is a pipeline to see it on.
 
 ## Not checked
 
-- **In the app itself:** I looked at pictures of the canvas, the cards and the advice, but didn't open the app, so clicking the advice is untried.
+- **In the app itself:** I looked at pictures of the canvas, the cards and the advice, but didn't open the app, so clicking the advice and changing the arrangement in Settings are untried.
 - **The drawing with a real daemon's pipeline:** it's been drawn only from the simulated host. The Taps and types of a captured graph are tested.
 - **A real standby pipeline:** it needs a group of daemons, so standby is tested only with the simulated host and a reply written from the hand-over.
 - **`meep://` and `Replay` against a real daemon:** tested with graphs made in the tests.

@@ -19,16 +19,19 @@ public struct LayoutGraph: Sendable, Equatable {
         public var to: String
         /// Which of the receiving node's inputs it is, counting from 1; inputs are stacked top to bottom.
         public var input: Int
+        /// Whether what it reaches starts a tree of its own, as a Tap does, instead of following in this one.
+        public var startsTree: Bool
 
-        public init(id: String, from: String, to: String, input: Int = 1) {
+        public init(id: String, from: String, to: String, input: Int = 1, startsTree: Bool = false) {
             self.id = id
             self.from = from
             self.to = to
             self.input = input
+            self.startsTree = startsTree
         }
     }
 
-    /// In the order they're written, which the layout keeps where it can.
+    /// In the order they're written, which the layout keeps, or keeps where it can, by its arrangement.
     public var nodes: [Node]
     public var edges: [Edge]
 
@@ -59,12 +62,14 @@ public struct Layout: Sendable, Equatable {
 }
 
 /// A layered (Sugiyama-style) layout, flowing left to right: sources in the first column, each node a column after
-/// the latest of the nodes it takes from, then ordered within columns to cross as few edges as it can, then placed
-/// so edges run as straight as they can.
+/// the latest of the nodes it takes from. Within the columns it goes by its ``Arrangement-swift.enum``: as the nodes are
+/// written, or ordered to cross as few edges as it can and then placed so edges run as straight as they can.
 ///
-/// It runs in a frame or two for a pipeline of a hundred modules. Positions from an earlier layout go in as hints,
-/// so an edit moves as little as it can.
+/// It runs in a frame or two for a pipeline of a hundred modules. Positions from an earlier layout go in as hints when
+/// it's free to choose the order, so an edit moves as little as it can.
 public struct LayeredLayout: Sendable {
+    /// How nodes are arranged up and down.
+    public var arrangement = Arrangement.fewestCrossings
     /// Space between columns, before room for the edges between them.
     public var columnGap: CGFloat = 72
     /// Space between nodes in a column.
@@ -82,6 +87,14 @@ public struct LayeredLayout: Sendable {
     public var inputSpan: CGFloat?
     /// The most room between one input and the next.
     public var inputSpacing: CGFloat = 14
+
+    public enum Arrangement: String, Sendable, Codable, CaseIterable {
+        /// The way indentation reads: children in the order they're written, each parent level with its first child, and
+        /// separate trees one below another.
+        case written
+        /// Reordered so as few edges cross as it can manage, with each parent in the middle of its children.
+        case fewestCrossings
+    }
 
     public enum ColumnAlignment: Sendable {
         case center
@@ -101,20 +114,26 @@ public struct LayeredLayout: Sendable {
     /// Lays out `graph`. `previous` gives centres from an earlier layout, by id, so nodes keep their order.
     public func layout(_ graph: LayoutGraph, previous: [String: CGPoint] = [:]) -> Layout {
         guard !graph.nodes.isEmpty else { return .empty }
-        var work = Work(graph: graph)
+        var work = LayoutWork(graph: graph)
         work.breakCycles()
         work.assignColumns()
         work.addBends(size: bendSize)
-        work.order(rounds: orderingRounds, previous: previous)
-        work.inputSpan = inputSpan
-        work.inputSpacing = inputSpacing
-        work.place(rounds: placingRounds, rowGap: rowGap, columnGap: columnGap, alignment: columnAlignment)
+        switch arrangement {
+        case .written:
+            work.placeAsWritten(rowGap: rowGap)
+        case .fewestCrossings:
+            work.order(rounds: orderingRounds, previous: previous)
+            work.inputSpan = inputSpan
+            work.inputSpacing = inputSpacing
+            work.place(rounds: placingRounds, rowGap: rowGap)
+        }
+        work.spreadColumns(gap: columnGap, alignment: columnAlignment)
         return work.result()
     }
 }
 
 /// The layout's working state: nodes by index, real ones first, then the bends added for long edges.
-private struct Work {
+struct LayoutWork {
     struct Vertex {
         var id: String
         var size: CGSize
@@ -309,11 +328,7 @@ private struct Work {
             }
         }
         columns = start
-
-        between = Array(repeating: [], count: columnCount)
-        for (number, segment) in segments.enumerated() where vertices[segment.from].column + 1 == vertices[segment.to].column {
-            between[vertices[segment.from].column].append(number)
-        }
+        findSegmentsBetweenColumns()
         inputCount = [Int](repeating: 1, count: vertices.count)
         leftOf = Array(repeating: [], count: vertices.count)
         rightOf = Array(repeating: [], count: vertices.count)
@@ -341,6 +356,14 @@ private struct Work {
             }
         }
         columns = best
+    }
+
+    /// Notes the segments from each column to the next, once the columns are filled.
+    mutating func findSegmentsBetweenColumns() {
+        between = Array(repeating: [], count: columns.count)
+        for (number, segment) in segments.enumerated() where vertices[segment.from].column + 1 == vertices[segment.to].column {
+            between[vertices[segment.from].column].append(number)
+        }
     }
 
     /// Sorts a column by the mean place of each vertex's neighbours in the column it faces; vertices with none there
@@ -431,9 +454,9 @@ private struct Work {
 
     // MARK: Placing
 
-    /// Places columns left to right, then moves vertices up and down to straighten edges, keeping each column's
-    /// order and gaps: each round sets each column as close as its gaps allow to where its neighbours pull it.
-    mutating func place(rounds: Int, rowGap: CGFloat, columnGap: CGFloat, alignment: LayeredLayout.ColumnAlignment) {
+    /// Moves vertices up and down to straighten edges, keeping each column's order and gaps: each round sets each column
+    /// as close as its gaps allow to where its neighbours pull it.
+    mutating func place(rounds: Int, rowGap: CGFloat) {
         // Start stacked, each column centred on 0.
         for column in columns {
             var y: CGFloat = 0
@@ -458,7 +481,10 @@ private struct Work {
                 straighten(column, toward: useLeft ? left : right, also: round >= rounds / 2 ? (useLeft ? right : left) : nil, rowGap: rowGap)
             }
         }
-        // Columns left to right, each as wide as its widest node, with more room where many edges cross.
+    }
+
+    /// Places columns left to right, each as wide as its widest node, with more room where many edges cross.
+    mutating func spreadColumns(gap columnGap: CGFloat, alignment: LayeredLayout.ColumnAlignment) {
         var x: CGFloat = 0
         for (number, column) in columns.enumerated() {
             let width = column.map { vertices[$0].size.width }.max() ?? 0

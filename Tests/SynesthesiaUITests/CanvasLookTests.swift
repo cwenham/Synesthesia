@@ -14,6 +14,7 @@ struct CanvasLookTests {
 
     @Test func withNoSettingsTheStandardThemeIsUsed() {
         #expect(CanvasLook.theme(from: defaults()) == Theme.standard)
+        #expect(Theme.standard.arrangement == .written, "as Meep2's shared convention has it")
     }
 
     @Test func theStarfieldCanBeSwitchedOffAndItsSpeedChanged() {

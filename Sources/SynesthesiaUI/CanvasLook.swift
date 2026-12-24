@@ -1,4 +1,5 @@
 import Foundation
+import LayoutKit
 import Stage
 import SwiftUI
 
@@ -13,6 +14,8 @@ public enum CanvasLook {
     /// How fast it travels, as a multiple of the theme's speed: 0 holds the stars still.
     public static let starfieldSpeedKey = "starfieldSpeed"
     public static let speedRange: ClosedRange<Double> = 0...3
+    /// How pipelines are arranged: the raw value of a ``LayeredLayout/Arrangement-swift.enum``.
+    public static let arrangementKey = "pipelineArrangement"
 
     /// Whether the system asks for less motion; the stars then stay still. The platform keeps this up to date.
     public static var reducesMotion = false {
@@ -37,6 +40,7 @@ public enum CanvasLook {
         let isOn = defaults.object(forKey: starfieldKey) as? Bool ?? true
         let speed = defaults.object(forKey: starfieldSpeedKey) as? Double ?? 1
         theme.starfield.isOn = base.starfield.isOn && isOn
+        theme.arrangement = defaults.string(forKey: arrangementKey).flatMap(LayeredLayout.Arrangement.init) ?? base.arrangement
         theme.starfield.speed = reducesMotion ? 0 : base.starfield.speed * min(max(speed, speedRange.lowerBound), speedRange.upperBound)
         return theme
     }
@@ -47,8 +51,9 @@ public enum CanvasLook {
     }
 }
 
-/// The canvas's settings: the starfield and its speed. Shown in the app's Settings window.
+/// The canvas's settings: how pipelines are arranged, and the starfield and its speed. Shown in the app's Settings window.
 public struct CanvasSettingsView: View {
+    @AppStorage(CanvasLook.arrangementKey) private var arrangement = Theme.standard.arrangement
     @AppStorage(CanvasLook.starfieldKey) private var starfield = true
     @AppStorage(CanvasLook.starfieldSpeedKey) private var speed = 1.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,6 +63,11 @@ public struct CanvasSettingsView: View {
     public var body: some View {
         Form {
             Section("Canvas") {
+                Picker("Arrange modules", selection: $arrangement) {
+                    Text("As written").tag(LayeredLayout.Arrangement.written)
+                    Text("To cross fewer wires").tag(LayeredLayout.Arrangement.fewestCrossings)
+                }
+                .help("As written keeps branches in the order of the pipeline's text, each module level with its first child, as Meep's VS Code preview does. The other way may reorder them, with each module in the middle of its children.")
                 Toggle("Starfield behind the pipeline", isOn: $starfield)
                     .help("Stars drifting toward you behind the canvas, as if it were travelling through space.")
                 LabeledContent("Speed") {

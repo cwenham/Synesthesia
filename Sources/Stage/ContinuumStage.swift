@@ -436,7 +436,8 @@ public final class ContinuumStage {
         ))
 
         // The header keeps its size on screen when zoomed out, and grows with the tiles when zoomed in, so it stays in
-        // the room left for it then. Zoomed out it can cover the top of the pipeline, so it has a plate behind it.
+        // the room left for it then. Zoomed out, its two lines become one, so it doesn't cover the pipeline's first row;
+        // further out still it does, so it has a plate behind it.
         let textScale = min(scale, 0.9)
         let left = frame.minX + look.districtPadding * 0.5
         let width = frame.width - look.districtPadding
@@ -445,8 +446,11 @@ public final class ContinuumStage {
         let detailFont = StageFont(size: look.detailFont.size / textScale, weight: look.detailFont.weight, monospacedDigits: true)
         if width * scale > 30 {
             let title = TextShaper.shared.truncated(pipeline.name, font: look.titleFont, width: width * textScale)
-            let line = TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current).line, font: look.detailFont, width: width * textScale)
-            let bottom = top + (look.titleFont.size + 21) / textScale
+            let hasRoom = top + (look.titleFont.size + 21) / textScale <= frame.minY + look.districtTop
+            let beside = hasRoom ? 0 : TextShaper.shared.width(of: title, font: look.titleFont) + 10
+            let lineWidth = width * textScale - beside
+            let line = lineWidth < 40 ? "" : TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current).line, font: look.detailFont, width: lineWidth)
+            let bottom = top + (look.titleFont.size + (hasRoom ? 21 : 7)) / textScale
             if bottom > frame.minY + look.districtHeader {
                 snapshot.labelPlates.append(StageRegion(
                     id: "header:\(pipeline.id)", frame: CGRect(x: frame.minX + 1 / scale, y: frame.minY + 1 / scale, width: frame.width - 2 / scale, height: bottom - frame.minY),
@@ -455,7 +459,7 @@ public final class ContinuumStage {
             }
             snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: top + look.titleFont.size / textScale), font: titleFont,
                                             color: (current ? theme.colors.title : theme.colors.detail).with(alpha: opacity)))
-            snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: top + (look.titleFont.size + 15) / textScale),
+            snapshot.texts.append(StageText(line, at: CGPoint(x: left + beside / textScale, y: top + (look.titleFont.size + (hasRoom ? 15 : 0)) / textScale),
                                             font: detailFont, color: theme.colors.detail.with(alpha: opacity)))
         }
 
@@ -550,7 +554,7 @@ public final class ContinuumStage {
                 let placedBefore = districtPlaces[pipeline.id] != nil
                 newDistricts[pipeline.id] = place(district, was: districtPlaces[pipeline.id], first: first)
                 stage(for: pipeline).place(
-                    at: CGPoint(x: district.minX + look.districtPadding, y: district.minY + look.districtHeader + look.districtPadding * 0.6),
+                    at: CGPoint(x: district.minX + look.districtPadding, y: district.minY + look.districtTop),
                     animated: placedBefore && !first
                 )
             }

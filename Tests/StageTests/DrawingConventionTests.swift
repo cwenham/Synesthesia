@@ -94,6 +94,29 @@ struct DrawingConventionTests {
         for wire in snapshot.wires { #expect(wire.distance(to: CGPoint(x: label.origin.x + 8, y: label.origin.y - 4)) > 10, "\(wire.id) runs through the label") }
     }
 
+    @Test func tilesAreArrangedAsTheTextIsWritten() async throws {
+        let (stage, snapshot, session) = try await tangled()
+        defer { session.stop() }
+        func row(_ id: String, in snapshot: StageSnapshot) throws -> CGFloat { try #require(snapshot.tiles.first { $0.id == id }).frame.midY }
+        // Orders, Valid, Prices and Reply are each other's first children; each Tap starts a tree below, in order.
+        for id in ["m2", "m3", "m4"] { #expect(try row(id, in: snapshot) == row("m1", in: snapshot)) }
+        let trees = try ["m1", "m5", "m8", "m11", "m13", "m15", "m17"].map { try row($0, in: snapshot) }
+        #expect(trees == trees.sorted() && Set(trees).count == trees.count)
+        #expect(try row("m20", in: snapshot) < row("m22", in: snapshot))
+        // What a proposal takes out stays where it was among the rest, marked.
+        var graph = try #require(stage.pipeline.graph)
+        graph.modules.removeAll { ["m8", "m9", "m10"].contains($0.key) }
+        graph.links.removeAll { ["m8", "m9", "m10"].contains($0.to) }
+        stage.show(proposal: ProposalGraph(graph: graph, added: []))
+        let proposed = stage.frame(at: 5, viewSize: size)
+        #expect(try row("m5", in: proposed) < row("m8", in: proposed) && row("m8", in: proposed) < row("m11", in: proposed))
+        // The person can have fewer wires cross instead.
+        stage.show(proposal: nil)
+        var theme = Theme.standard
+        theme.arrangement = .fewestCrossings
+        #expect(theme.layoutMetrics != Theme.standard.layoutMetrics)
+    }
+
     @Test func copiesAndTextFromOutsideAreMarked() async throws {
         let (_, snapshot, session) = try await tangled()
         defer { session.stop() }
