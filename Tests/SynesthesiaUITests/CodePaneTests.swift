@@ -138,11 +138,7 @@ struct CodePaneTests {
         }
         session.start()
         defer { session.stop() }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while host.pipeline("orders")?.graph == nil || host.pipeline("ticker")?.graph == nil {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { host.pipeline("orders")?.graph != nil && host.pipeline("ticker")?.graph != nil }
         let workspace = Workspace(continuum: continuum)
         let orders = try #require(host.pipeline("orders"))
         workspace.selection = orders.address

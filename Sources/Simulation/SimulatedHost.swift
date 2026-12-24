@@ -95,7 +95,7 @@ public actor SimulatedHost: HostLink {
     var listening: [ListenAddress] {
         pipelineSpecs.flatMap { spec in
             // A pipeline on standby is loaded, but nothing of it is started, so its Listens aren't bound.
-            spec.modules.indices.filter { spec.modules[$0].verb == "Listen" && spec.state.isLive }.map { index in
+            spec.modules.indices.filter { (spec.modules[$0].verb == "Listen" || spec.modules[$0].serves != nil) && spec.state.isLive }.map { index in
                 ListenAddress(
                     pipeline: spec.name, module: "m\(index + 1)", label: spec.label(index), address: spec.listenAddress(index),
                     protocol: spec.modules[index].serves, token: spec.modules[index].token
@@ -497,7 +497,8 @@ public struct PipelineSpec: Sendable {
         public var copyOf: Int?
         /// The types of the messages it makes; nil for what its verb usually does.
         public var emits: [String]?
-        /// For a Listen, the protocol it serves, such as `mcp`, and the name of the secret that opens it.
+        /// For a Listen, or a plugin's verb that listens, the protocol it serves, such as `mcp`, and the name of the
+        /// secret that opens it.
         public var serves: String?
         public var token: String?
 
@@ -511,6 +512,7 @@ public struct PipelineSpec: Sendable {
         /// The inflection a daemon would resolve it to, as Meep's own verbs have them: `HTTP` for a network verb with
         /// an http address, `Reply` for a Send without one, and otherwise the verb's own.
         public var inflection: String {
+            if verb == "Serve", let serves { return serves.uppercased() }
             guard ["Fetch", "Send", "Listen"].contains(verb) else { return verb }
             let scheme = address?.split(separator: ":").first?.lowercased()
             switch scheme {
@@ -747,9 +749,6 @@ public struct PipelineSpec: Sendable {
         return (stats, links)
     }
 
-    /// Four pipelines of different shapes and speeds, for a host called `simulated`, with flows between them and
-    /// endpoints outside Meep: clients of its Listens, APIs its Fetches and Sends reach, another Meep it doesn't know,
-    /// and clients past a Listen's limit.
     /// A pipeline that's grown untidy, for seeing how a drawing says so: four Taps on Prices, one on its errors, and one on
     /// Orders over a Distribute with two copies of its branch.
     public static let tangled: PipelineSpec = {
@@ -780,6 +779,20 @@ public struct PipelineSpec: Sendable {
         modules[20].copyOf = 18
         modules[21].copyOf = 19
         return PipelineSpec(name: "tangled", modules: modules)
+    }()
+
+    /// A pipeline that's an MCP server, as the Agents plugin's `Serve.MCP` makes one, and takes notes over HTTP too.
+    public static let notes: PipelineSpec = {
+        var tools = ModuleSpec("Serve", .inlet, name: "Tools", rate: 2, address: "http://127.0.0.1:7301/mcp/")
+        tools.serves = "mcp"
+        tools.token = "notes.mcp"
+        tools.emits = ["McpCall"]
+        return PipelineSpec(name: "notes", modules: [
+            tools,
+            ModuleSpec("Send", .outlet, name: "Answer", from: [0]),
+            ModuleSpec("Listen", .inlet, name: "Dictated", rate: 4, address: "http://0.0.0.0:8005/notes/"),
+            ModuleSpec("Save", .outlet, from: [0, 2]),
+        ])
     }()
 
     /// A pipeline that saves state and moves machines, with a module taken out of it lately.
@@ -819,6 +832,9 @@ public struct PipelineSpec: Sendable {
         return spec
     }()
 
+    /// Four pipelines of different shapes and speeds, for a host called `simulated`, with flows between them and
+    /// endpoints outside Meep: clients of its Listens, APIs its Fetches and Sends reach, another Meep it doesn't know,
+    /// and clients past a Listen's limit.
     public static let demo: [PipelineSpec] = {
         let me = SimulatedHost.id(for: "simulated")
         let stranger = "7c3e9a1b-5d2f-4e8a-9b6c-0d1e2f3a4b5c"

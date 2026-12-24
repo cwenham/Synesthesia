@@ -99,11 +99,7 @@ struct SavedProbeTests {
         }
         session.start()
         defer { session.stop() }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while host.pipeline("ticker")?.graph == nil || host.link == nil {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { host.pipeline("ticker")?.graph != nil && host.link != nil }
         let pipeline = try #require(host.pipeline("ticker"))
         let first = try #require(pipeline.modules.first)
         // One saved by a key that's now another's name, one by a key that has gone.
@@ -137,11 +133,7 @@ struct DropTests {
             SimulatedHost(name: "sim", latency: .milliseconds(1))
         }
         session.start()
-        let deadline = ContinuousClock.now + .seconds(10)
-        while host.pipeline("warehouse")?.links.isEmpty != false {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { host.pipeline("warehouse")?.links.isEmpty == false }
         let pipeline = try #require(host.pipeline("warehouse"))
         let stage = PipelineStage(pipeline: pipeline, host: host)
         let workspace = Workspace(continuum: continuum)

@@ -2,6 +2,16 @@
 
 Ideas to come back to, newest first. None has been agreed or started. What's left of catching up with Meep2 is a list of its own, in order, at the end of [meep2-december.md](Design/meep2-december.md).
 
+## Pipelines' own MCP servers
+
+From 24 December 2026, after the Listeners tab.
+
+- **Give Claude in the sidebar the pipelines' own tools,** through `meep-mcp pipelines`.
+  - **Why:** Claude could then turn a light on, not only explain the pipeline that does it.
+  - **Needs:** `meep-mcp` on the host, started through the same tunnel for a remote one, and a confirmation in the app before each call, since these tools act on the world.
+- **Set an MCP client up from the Listeners tab.** A button could add `meep-mcp pipelines` to Claude Code, as the app's menu copies the command for Synesthesia's own server.
+  - **Needs:** a check that `meep-mcp` is installed, and for a remote host, a command that runs it over SSH, which hasn't been tried.
+
 ## Saved state and state machines
 
 From 24 December 2026, after the State and Machines tabs.

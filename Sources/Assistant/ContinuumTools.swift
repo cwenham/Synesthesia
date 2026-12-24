@@ -124,7 +124,7 @@ public enum ContinuumTools {
     static func listContinuum(_ viewer: Viewer) -> Tool {
         Tool(
             name: "list_continuum", title: "List the Continuum",
-            description: "Lists the hosts Synesthesia follows, whether each can be reached and how (this Mac's daemon, SSH, simulated), each host's ID, roll-up (messages a second in, processor cores busy and spare, clock offset) and connection (bytes a second against its budget), and their pipelines with their state, rates and cores. Also lists the flows between pipelines (a Fetch or Send reaching a Listen, on one host or across hosts: declared from addresses, observed from messages that crossed, with rates) and the boundary: endpoints outside Meep that Listens hear from and Fetches and Sends reach, grouped by domain, with rates in and out, failures and rejections. Groups are Raft groups of daemons: who leads, how each member is in touch, and which pipelines they share, on standby (the leader runs it and the others can take over) or merged (each runs it). Says what's selected in the app and the canvas's zoom level (boundary, mesh, host or pipeline).",
+            description: "Lists the hosts Synesthesia follows, whether each can be reached and how (this Mac's daemon, SSH, simulated), each host's ID, roll-up (messages a second in, processor cores busy and spare, clock offset) and connection (bytes a second against its budget), and their pipelines with their state, rates and cores. pipelinesMCPServers are the MCP servers a host's pipelines run themselves, whose tools the pipelines answer: they're separate from Synesthesia's own tools, and an MCP client reaches them through meep-mcp pipelines, run on that host. Also lists the flows between pipelines (a Fetch or Send reaching a Listen, on one host or across hosts: declared from addresses, observed from messages that crossed, with rates) and the boundary: endpoints outside Meep that Listens hear from and Fetches and Sends reach, grouped by domain, with rates in and out, failures and rejections. Groups are Raft groups of daemons: who leads, how each member is in touch, and which pipelines they share, on standby (the leader runs it and the others can take over) or merged (each runs it). Says what's selected in the app and the canvas's zoom level (boundary, mesh, host or pipeline).",
             inputSchema: ["type": "object", "properties": [:]]
         ) { _ in
             let map = viewer.continuum.flowMap()
@@ -158,6 +158,8 @@ public enum ContinuumTools {
                         if let client = info.client { entry["connectedAs"] = .string(client) }
                         entry["mayDo"] = .array(DaemonPermission.allCases.filter(info.holds).map { .string($0.shortName) })
                     }
+                    let servers = host.listeners.filter(\.isMCP)
+                    if !servers.isEmpty { entry["pipelinesMCPServers"] = .array(servers.map(describe)) }
                     entry["reachedBy"] = .string(host.route.map { "\(host.kind.summary), \($0)" } ?? host.kind.summary)
                     if let identity = host.identity {
                         entry["id"] = .string(identity.id)
@@ -648,6 +650,21 @@ public enum ContinuumTools {
             "lastMoved": .string(host.onThisClock(machine.since).formatted(.iso8601)),
         ]
         if let loader = host.loader(of: machine.model) { entry["modelLoadedBy"] = .string(loader) }
+        return .object(entry)
+    }
+
+    /// Where a pipeline listens. A secret goes by its name; its value never leaves the host.
+    static func describe(_ listener: Listener) -> JSONValue {
+        var entry: [String: JSONValue] = [
+            "module": .string(listener.address.description), "label": .string(listener.bound.label), "at": .string(listener.bound.address),
+        ]
+        switch listener.reach {
+        case .itsMachine?: entry["reachableFrom"] = "its own machine only"
+        case .itsNetworks?: entry["reachableFrom"] = "any network its machine is on"
+        case .one(let address)?: entry["reachableFrom"] = .string("whatever can reach \(address)")
+        case nil: break
+        }
+        entry["openedBySecretNamed"] = listener.bound.token.map { .string($0) } ?? .null
         return .object(entry)
     }
 

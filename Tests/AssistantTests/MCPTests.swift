@@ -544,6 +544,17 @@ struct ToolTests {
         #expect(noModule.isError)
     }
 
+    @Test func pipelinesOwnMCPServersAreListedWithTheirHost() async throws {
+        let viewer = try await TestViewer(slowly: true, and: [.notes])
+        defer { viewer.stop() }
+        let (value, _) = try await call(ContinuumTools.registry(for: viewer), "list_continuum", [:])
+        let servers = try #require(value?["hosts"]?.array?.first?["pipelinesMCPServers"]?.array)
+        #expect(servers.count == 1, "plain Listens aren't MCP servers")
+        #expect(servers[0]["label"] == "Tools" && servers[0]["at"] == "http://127.0.0.1:7301/mcp/")
+        #expect(servers[0]["module"] == "meep://sim/notes/m1")
+        #expect(servers[0]["openedBySecretNamed"] == "notes.mcp" && servers[0]["reachableFrom"] == "its own machine only")
+    }
+
     @Test func savedStateIsToldWithoutItsContentsUntilAskedFor() async throws {
         let viewer = try await TestViewer(and: [.lamps])
         defer { viewer.stop() }

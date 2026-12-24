@@ -726,12 +726,12 @@ struct HostsTable: View {
             TableColumn("Reached by") { host in
                 Text(host.kind.summary).foregroundStyle(.secondary).help(host.kind.summary)
             }
-            .width(min: 100, ideal: 200)
+            .width(min: 100, ideal: 160)
             TableColumn("Group") { host in
                 let group = host.daemonGroup
                 Text(host.place(in: group) ?? "—").foregroundStyle(.secondary).help(group?.memberLines ?? "It isn't in a group of daemons")
             }
-            .width(min: 60, ideal: 120)
+            .width(min: 60, ideal: 100)
             TableColumn("Meep") { host in
                 Text(host.info?.build?.description ?? "—").monospacedDigit().foregroundStyle(.secondary)
                     .help("The version of Meep it runs. Hosts with different versions run different builds.")

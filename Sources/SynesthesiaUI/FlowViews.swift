@@ -269,7 +269,8 @@ struct MeshDock: View {
     }
 }
 
-/// Under the canvas at the host level: its pipelines, and the flows into and out of them and to the boundary.
+/// Under the canvas at the host level: its pipelines, the flows into and out of them and to the boundary, where they
+/// listen, and its state machines.
 struct HostDock: View {
     let host: MeepHost
     let canvas: ContinuumStage
@@ -286,6 +287,7 @@ struct HostDock: View {
                     Text("Pipelines").tag("pipelines")
                     Text(flows.isEmpty ? "Flows" : "Flows (\(flows.count))").tag("flows")
                     Text(boundary.isEmpty ? "Boundary" : "Boundary (\(boundary.count))").tag("boundary")
+                    Text(host.listens.isEmpty ? "Listeners" : "Listeners (\(host.listens.count))").tag("listeners")
                     Text("Machines").tag("machines")
                 }
                 .pickerStyle(.segmented)
@@ -296,6 +298,7 @@ struct HostDock: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             switch tab {
+            case "listeners": ListenersTable(host: host, selection: $selection)
             case "machines": MachinesTable(host: host)
             case "flows": FlowsTable(flows: flows)
             case "boundary": BoundaryTable(endpoints: boundary)
