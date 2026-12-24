@@ -9,7 +9,8 @@ import Transport
 @testable import CodeEditing
 
 /// A stand-in for `meep lsp`, enough to test a document against: each line of text is a module, keyed `m` and its
-/// line number unless a base says otherwise, and the first word of each line is coloured as a verb.
+/// line number unless a base says otherwise, and the first word of each line is coloured as a verb. The lines under one
+/// ending `lua:`, and indented deeper, are its script's: they have no colours, and its span ends at the last one's start.
 actor FakeLanguageServer {
     struct Received: Sendable {
         var method: String
@@ -67,7 +68,7 @@ actor FakeLanguageServer {
         switch method {
         case "initialize":
             result = ["capabilities": [
-                "semanticTokensProvider": ["legend": ["tokenTypes": ["function", "comment"], "tokenModifiers": ["declaration"]], "full": ["delta": false]],
+                "semanticTokensProvider": ["legend": ["tokenTypes": ["function", "comment", "keyword"], "tokenModifiers": ["declaration"]], "full": ["delta": false]],
                 "hoverProvider": true,
                 "experimental": ["meep": ["graph": true, "setBase": true, "verbs": true]],
             ]]
@@ -137,9 +138,12 @@ actor FakeLanguageServer {
             let lines = (texts[uri]?.text ?? "").components(separatedBy: "\n")
             var data: [Int] = []
             var last = 0
-            for (index, line) in lines.enumerated() {
+            let scripts = Self.scripts(in: lines)
+            for (index, line) in lines.enumerated() where !scripts.contains(where: { $0.value.contains(index) }) {
                 guard let word = line.split(separator: " ").first, let start = line.range(of: word)?.lowerBound else { continue }
-                data += [index - last, line.distance(from: line.startIndex, to: start), word.count, line.hasPrefix("//") ? 1 : 0, 0]
+                let column = line.distance(from: line.startIndex, to: start)
+                data += [index - last, column, word.count, line.hasPrefix("//") ? 1 : 0, 0]
+                if scripts[index] != nil { data += [0, line.count - 4 - column, 3, 2, 0] }
                 last = index
             }
             result = ["resultId": "1", "data": data]
@@ -149,15 +153,29 @@ actor FakeLanguageServer {
         if let id = message["id"] { await send(["jsonrpc": "2.0", "id": id, "result": result]) }
     }
 
-    /// The graph for a document's text now: a module for each line that isn't blank or a comment.
+    /// The lines of each script, by the line that starts it.
+    private static func scripts(in lines: [String]) -> [Int: ClosedRange<Int>] {
+        func indent(_ line: String) -> Int { line.prefix { $0 == " " }.count }
+        var found: [Int: ClosedRange<Int>] = [:]
+        for (index, line) in lines.enumerated() where line.hasSuffix(" lua:") {
+            let end = lines[(index + 1)...].firstIndex { indent($0) <= indent(line) } ?? lines.count
+            if end > index + 1 { found[index] = index + 1...end - 1 }
+        }
+        return found
+    }
+
+    /// The graph for a document's text now: a module for each line that isn't blank, a comment or a script's.
     private func answer(_ uri: String) -> [String: Any] {
         let (text, version) = texts[uri] ?? ("", 0)
         let path = URL(string: uri)!.path
         var modules: [[String: Any]] = []
-        for (index, line) in text.components(separatedBy: "\n").enumerated() where !line.isEmpty && !line.hasPrefix("//") {
+        let lines = text.components(separatedBy: "\n")
+        let scripts = Self.scripts(in: lines)
+        for (index, line) in lines.enumerated() where !line.isEmpty && !line.hasPrefix("//") && !scripts.contains(where: { $0.value.contains(index) }) {
             let number = modules.count + 1
             let verb = String(line.trimmingCharacters(in: .whitespaces).split(separator: " ").first ?? "")
-            let span: [String: Any] = ["file": path, "startLine": index + 1, "startColumn": 1, "endLine": index + 1, "endColumn": line.utf16.count + 1]
+            let end = scripts[index].map { (line: $0.upperBound + 1, column: 1) } ?? (line: index + 1, column: line.utf16.count + 1)
+            let span: [String: Any] = ["file": path, "startLine": index + 1, "startColumn": 1, "endLine": end.line, "endColumn": end.column]
             modules.append([
                 "key": baseKeys[number] ?? "m\(number)", "number": number, "module": "\(verb) #\(number)", "verb": verb, "role": "step",
                 "inflections": [verb], "parameters": [], "modifiers": [], "span": span, "feeder": false,
@@ -230,6 +248,22 @@ struct MeeplangDocumentTests {
         #expect(document.module(atLine: 0) == nil)
         #expect(document.range(of: "m2") == 25..<38)
         #expect(service.state == .running)
+    }
+
+    @Test func aScriptsLinesAreLuaAndItsModules() async throws {
+        let (service, _) = try await service()
+        let text = "Interval 1s\nRun lua:\n    local x = f(1)\n    return x\nWriteLine"
+        let document = MeeplangDocument(path: try temporaryFile(text), text: text, service: service)
+        #expect(await eventually { document.answer?.graph?.modules.count == 3 && !document.highlights.isEmpty })
+        func offset(_ word: String) -> Int { text.utf16.distance(from: text.startIndex, to: text.range(of: word)!.lowerBound) }
+        #expect(document.highlights.first { $0.range.lowerBound == offset("local") } == Highlight(range: 25..<30, style: .keyword, isScript: true))
+        // Its last line is lit with the rest of the module.
+        #expect(document.range(of: "m2") == offset("Run")..<offset("\nWriteLine"))
+        #expect(document.module(atLine: 3) == "m2")
+        // The function a script calls isn't a verb with C# to show, though they're coloured alike.
+        #expect(document.isVerb(at: offset("Run")) && document.isVerb(at: offset("WriteLine")))
+        #expect(document.highlights.contains { $0.style == .method && $0.range.lowerBound == offset("f(1)") })
+        #expect(!document.isVerb(at: offset("f(1)")))
     }
 
     @Test func editsGoInOrderAndTheGraphFollows() async throws {
@@ -595,6 +629,42 @@ struct BranchMoveTests {
         #expect(lines[at] == "            WriteLine \"end\"")
         #expect(lines[at - 1].contains("WriteLine \"a\""))
         #expect(outline(moved).modules.first { $0.span.startLine == at + 1 }?.under == "m3")
+    }
+
+    /// What's between a script's fences keeps its place from them, and what's further left stays as it's written.
+    @Test func aMovedScriptSaysWhatItSaid() throws {
+        let text = """
+            Interval 1s as Tick
+                Where msg.Count > 2 as Keep
+                    Run as Say
+                        script = lua:
+                            ```
+                            local a = 1
+                          return [[
+            Meep
+              two
+            ]]
+                            ```
+            """
+        func module(_ key: String, _ verb: String, _ lines: ClosedRange<Int>, under: String?) -> GraphModule {
+            GraphModule(key: key, number: lines.lowerBound, module: verb, verb: verb, role: .step, span: GraphSpan(file: "/tmp/test.meep", startLine: lines.lowerBound, startColumn: 1, endLine: lines.upperBound, endColumn: 1), under: under, feeder: false)
+        }
+        let graph = PipelineGraph(name: "test", path: "/tmp/test.meep", version: 1, modules: [
+            module("m1", "Interval", 1...1, under: nil), module("m2", "Where", 2...2, under: "m1"), module("m3", "Run", 3...11, under: "m2"),
+        ], links: [])
+        #expect(try BranchMove.moving("m3", under: "m1", in: text, graph: graph, file: "/tmp/test.meep") == """
+            Interval 1s as Tick
+                Where msg.Count > 2 as Keep
+                Run as Say
+                    script = lua:
+                        ```
+                        local a = 1
+                                      return [[
+            Meep
+              two
+            ]]
+                        ```
+            """, "the return keeps the 14 spaces it had, now that Meep takes off the 12 the fence has")
     }
 
     @Test func movesThatMakeNoSenseAreRefusedWithAReason() {

@@ -267,8 +267,7 @@ final class CodeTextCoordinator: NSObject, NSTextViewDelegate {
     /// The module whose verb or inflection is at `offset`, for ⌘-clicking it (design, section 2: "Zooming into a verb in
     /// the text, or ⌘-clicking it, opens the C# of the inflection it resolves to").
     func verbModule(at offset: Int) -> String? {
-        guard document.highlightsVersion == document.version,
-              document.highlights.contains(where: { ($0.style == .verb || $0.style == .method) && $0.range.contains(offset) }) else { return nil }
+        guard document.isVerb(at: offset) else { return nil }
         return document.module(atLine: document.lines.line(at: offset))
     }
 

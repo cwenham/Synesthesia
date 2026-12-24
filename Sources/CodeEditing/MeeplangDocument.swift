@@ -246,7 +246,8 @@ public final class MeeplangDocument {
             let uri = self.uri
             guard let tokens = try? await self.service.perform({ try await $0.semanticTokens(uri) }),
                   let legend = self.service.capabilities?.legend, version == self.version else { return }
-            self.highlights = Highlight.from(tokens.data, legend: legend, lines: self.lines)
+            let given = Highlight.from(tokens.data, legend: legend, lines: self.lines)
+            self.highlights = Highlight.colouringScripts(given, in: self.text, lines: self.lines)
             self.highlightsVersion = version
         }
     }
@@ -579,10 +580,19 @@ public final class MeeplangDocument {
     }
 
     /// Where a module is written in this file, in UTF-16 offsets: its own span, or the line that uses the template or
-    /// include it came from.
+    /// include it came from. The span of one with a script under it stops at the start of the script's last line, which
+    /// is the module's too.
     public func range(of key: String) -> Range<Int>? {
         guard let module = answer?.graph?.modules.first(where: { $0.key == key }), let span = spanHere(of: module) else { return nil }
-        return lines.range(of: span)
+        let range = lines.range(of: span)
+        guard span.endLine > span.startLine, span.endColumn <= 1 else { return range }
+        return range.lowerBound..<max(range.upperBound, lines.range(ofLine: span.endLine - 1).upperBound)
+    }
+
+    /// Whether the word at `offset` is a verb or its inflection, whose C# can be shown, while the colours are the text's.
+    public func isVerb(at offset: Int) -> Bool {
+        highlightsVersion == version
+            && highlights.contains { !$0.isScript && ($0.style == .verb || $0.style == .method) && $0.range.contains(offset) }
     }
 
     /// The line, from 0, a module starts on in this file.

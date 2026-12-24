@@ -29,6 +29,7 @@ Compared with section 10 of [architecture-round-1.md](architecture-round-1.md):
 | 10 | What a daemon's TLS listener is | Setting a host up through SSH |
 | 11 | `meep://` in the flows | 8, the boundary (after it) |
 | 12 | Which pipeline made an ancestor | 6, probes (after it) |
+| 13 | `meep lsp`: colours for `machine` blocks | 4, Meeplang beside the canvas (after it) |
 
 **Done:**
 
@@ -276,6 +277,21 @@ Written 24 December 2026, with prompt 11.
 > - **Where it came from otherwise:** the other pipeline's name and its daemon's ID, for `meep://`; that it came from a recording, for `Replay`. Say what's known for an ancestor from further back, and for a `MessageStub`.
 >
 > Keep `emittedBy` as it is, for other clients. If design questions come up, ask them in the numbered style of the design rounds. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
+
+## 13. `meep lsp`: colours for `machine` blocks
+
+Written 24 December 2026, against Meep2 2.0.64 (eaa6507).
+
+> `meep lsp` gives no semantic tokens for a `machine` block: not for its first line (`machine Lamp`), its states, its `on … -> …` moves, its entry and exit actions, or its comments. `PipelineSyntax.ScriptLines()` counts the block's lines among scripts', which `Highlighter` leaves for the editor to colour, but they're Meeplang, so every editor shows them plain.
+>
+> Colour them from what `MachineParser` makes of the block, with the token types there are now:
+>
+> - **Keywords:** `machine`, `start`, `remember`, `on`, `entry`, `exit`, `to`, `unhandled`.
+> - **Names:** the machine's and its states' where they're declared, and a state where a move names it, told apart from its declaration.
+> - **Expressions** in moves and in actions' fields, as anywhere else in Meeplang, and comments.
+> - **A state's script:** mark `lua` in `script = lua:` and `lua'…'` as a keyword, and leave the script's own lines without tokens, as for a `Run`. Synesthesia finds scripts by that keyword, so it will colour these with no change.
+>
+> Hover and completion can go on leaving the block alone, or not, as you see fit. Add tests beside those for `Highlighter`. If design questions come up, ask them in the numbered style of the design rounds. Write a short report in `docs/Design/Chat/`. Don't commit; I'll review first.
 
 ## A second daemon removes the running one's socket
 

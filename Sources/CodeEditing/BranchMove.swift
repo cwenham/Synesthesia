@@ -52,10 +52,25 @@ public enum BranchMove {
             indent = leading(parentLine) + "    "
         }
         let from = leading(text.components(separatedBy: "\n")[moving.span.startLine - 1])
+        func shifted(_ line: String) -> String {
+            indent + (line.hasPrefix(from) ? String(line.dropFirst(from.count)) : line.trimmingCharacters(in: .whitespaces))
+        }
+        // The indent of the ``` a script's lines are between, while they are. Meep takes it off each line that has it, and
+        // leaves a line further left as it is, so those are written to say the same after the move.
+        var fence: String?
         let moved = block.map { line -> String in
-            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return line }
-            let rest = line.hasPrefix(from) ? String(line.dropFirst(from.count)) : line.trimmingCharacters(in: .whitespaces)
-            return indent + rest
+            let content = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return line }
+            if let open = fence {
+                guard line.hasPrefix(open) else {
+                    let now = shifted(open)
+                    return line.hasPrefix(now) ? now + line : line
+                }
+                if content == "```", leading(line) == open { fence = nil }
+            } else if content.hasPrefix("```") {
+                fence = leading(line)
+            }
+            return shifted(line)
         }
         lines.insert(contentsOf: moved, at: min(insertAt, lines.count))
         return lines.joined(separator: "\n")

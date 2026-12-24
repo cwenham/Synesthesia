@@ -1,0 +1,30 @@
+// Lua in every place Meeplang takes it, and a Liquid template.
+library Notes
+    script Title lua holds="meep.files.read:~/notes/**"
+        -- The first heading
+        local text = meep.read(msg.path)
+
+        return text:match("^#%s*(.-)\n") or "Untitled"
+    // Between two scripts
+    script Banner lua
+        ```lua
+        return [[
+Meep
+]] .. msg.name
+        ```
+
+Interval 5s as Ticks
+    Run script=Notes.Title as Titled
+        WriteLine
+    Run as Own @buffer=5
+        script = lua:
+            if msg.Count > 0x1F then return "big" end --[[ or
+              else ]]
+            return nil
+        WriteLine "after {msg.Count}"
+    Run lua'return msg.Count .. ''é'' -- done' as Line
+    Render as Page
+        template = liquid:
+            <p>{{ msg.Count }}</p>
+        WriteLine
+    Render liquid'Hello {{ msg.Name }}'

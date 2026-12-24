@@ -1,6 +1,6 @@
 # Following Meep2 from phase 7 to December
 
-Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. The fifth is versions, on `claude/meep-builds`, which starts from the fourth. The sixth is listeners and the pipelines' own MCP servers, on `claude/mcp-servers`, which starts from the fifth. What's left is at the end, in the order I'd do it.
+Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. The fifth is versions, on `claude/meep-builds`, which starts from the fourth. The sixth is listeners and the pipelines' own MCP servers, on `claude/mcp-servers`, which starts from the fifth. Those six are on `main` at 232ebb1. The seventh is scripts coloured as Lua, on `claude/lua-colouring`.
 
 ## The first round
 
@@ -113,6 +113,22 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **Claude's tools:** `list_continuum` gives each host's `pipelinesMCPServers`, and says they're separate from Synesthesia's own tools.
 - **The simulated host** has `PipelineSpec.notes`, with an MCP server and a Listen.
 
+## The seventh round: scripts coloured as Lua
+
+![A library of two scripts, one of them fenced, a script under a Run and one on Run's own line, all coloured as Lua; a Liquid template's lines are left plain](images/december-lua.jpg)
+
+- **Every place Meeplang takes Lua** is coloured: `script Name lua`, `script = lua:`, between ``` lines, and `lua'…'` on a line.
+- **Where scripts are** comes from `meep lsp`: it marks `lua` as a keyword wherever it reads a script, and gives the script's lines no tokens (`EmbeddedScript`). While a line below can't be read either, its indent says it isn't the script's.
+- **A small lexer** (`LuaLexer`) does the colouring, as for C# in step 10. The colours mean what they do in Meeplang: `msg` is the same pink, and `meep` and Lua's libraries look like a plugin's name.
+- **⌘-clicking a function in a script** does nothing. It's coloured like an inflection, but has no C# to open.
+- **Liquid** (`template = liquid:`) stays plain, and on one line it's a string, as before.
+- **`machine` blocks** have no colours at all, the Lua in them included, since `meep lsp` gives them no tokens. Prompt 13 asks for them.
+
+**Also fixed, for modules with a script under them:**
+
+- **The script's last line** wasn't lit with the rest when its module was selected on the canvas.
+- **Moving one by dragging** indented the lines between ``` that sit further left than them, which changed the text in the script's long strings (`BranchMove`).
+
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
@@ -125,6 +141,7 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **Saved state:** `SavedStateTests`, `StateViewsTests` and the tools' tests use the simulated host. `state.json`, `state-entries.json` and `machines.json` were captured from a daemon built at c4f5fe8, just after a `Batch` was taken out of its pipeline. `LiveStateTests` passed against that daemon: every container was matched with its module, and both machines were found.
 - **Versions:** `LiveBuildTests` compared a daemon built from Meep2's `main` at eaa6507 (2.0.64) with this Mac's installed `meep` (2.0.44), which differ, and with its own build, which doesn't.
 - **Listeners:** `LiveListenerTests` matched a real daemon's listeners with their modules: a Listen, and an MCP server announced by Meep2's test plugin, which names no secret and serves nothing.
+- **Scripts:** `ScriptTests` checks the lexer, and the colouring of `scripts.meep` with the tokens a real `meep lsp` (2.0.64) gave for it. `LiveScriptTests` does the same with the server running, and while the text is edited.
 
 ## Not checked
 
@@ -132,12 +149,10 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **The drawing with a real daemon's pipeline:** it's been drawn only from the simulated host. The Taps and types of a captured graph are tested.
 - **Groups on separate machines, or in the app:** the real group was three daemons on one Mac, followed by the tests rather than the app. Witnesses and learners are tested only in the simulated group.
 - **Saved state with a credential, or in a group:** the real daemon was reached as its own user, who may read everything. The refusal, and state that merges with a group's, are tested only with the simulated host, and no real credential has been issued with the "saved state" box ticked.
-- **The State and Machines tabs in the app:** I looked at pictures of them, but haven't clicked through them. The same goes for the Listeners tab and the mesh table's Meep column.
+- **The State and Machines tabs in the app:** I looked at pictures of them, but haven't clicked through them. The same goes for the Listeners tab, the mesh table's Meep column, and the script colours and lit lines in the text view.
 - **A real `Serve.MCP`:** it takes a secret from a vault, so the plugin's own module, and a secret's name from a real daemon, are untried.
 - **Which module made a message** that came by `meep://` or `Replay`: tested with graphs made in the tests.
 
-## What's left, in order
+## What's left
 
-1. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
-
-One gap is Meep2's to fill: prompt 12 in [meep2-prompts.md](meep2-prompts.md). Prompt 11 is done.
+Nothing on the list this began with. Two gaps are Meep2's to fill: prompts 12 and 13 in [meep2-prompts.md](meep2-prompts.md). Ideas for later are in [ToDo.md](../ToDo.md).

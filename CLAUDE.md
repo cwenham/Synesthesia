@@ -17,7 +17,7 @@ The design is in [docs/Design/architecture-round-1.md](docs/Design/architecture-
 
 ## Rules
 
-- **Commits:** commit only when the user asks.
+- **Commits:** commit only when the user asks. Never commit `docs/AgentChats` for now, the log of these chats: it waits for a filter in the agent-chats pipeline that writes it. Until then, add files by name, not with `git add -A`.
 - **Layers** (design, section 9): `Transport`, `Credentials`, `MeepClient`, `LanguageClient`, `FlowKit`, `ContinuumKit`, `CodeEditing`, `Simulation`, `LayoutKit`, `Stage`, `MetalStage` and `Assistant` import neither SwiftUI, AppKit nor UIKit. `SynesthesiaUI` is SwiftUI shared by the Mac and iPad; platform views reach it through the environment (`CanvasSurfaceProvider`). Only `SynesthesiaMac` is the Mac's own.
 - **The canvas draws a stage, not the model:** `PipelineStage` turns a pipeline into a `StageSnapshot` each frame, and `StageRenderer` draws that. Keep Metal out of `Stage`, and the model out of `MetalStage`.
 - **The canvas draws by a shared convention:** Meep2's `docs/drawing-pipelines.md`, which its VS Code preview follows too. Brown means a tangle of Taps and nothing else, and red means errors. Tiles are arranged as the text is written (`LayeredLayout.Arrangement.written`), unless the person's settings say to cross fewer wires. What the drawing says about a pipeline's shape comes from `PipelineGraph` (`PipelineShape.swift`), so the canvas and Claude's tools say the same.

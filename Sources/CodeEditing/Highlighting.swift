@@ -62,10 +62,13 @@ public enum TokenStyle: String, Sendable, CaseIterable {
 public struct Highlight: Sendable, Equatable {
     public var range: Range<Int>
     public var style: TokenStyle
+    /// Whether it's in a script's own text, so what it calls a method is Lua's, not a verb's inflection.
+    public var isScript: Bool
 
-    public init(range: Range<Int>, style: TokenStyle) {
+    public init(range: Range<Int>, style: TokenStyle, isScript: Bool = false) {
         self.range = range
         self.style = style
+        self.isScript = isScript
     }
 
     /// The highlights semantic tokens' data gives, with the server's legend, in a text whose lines are `lines`.

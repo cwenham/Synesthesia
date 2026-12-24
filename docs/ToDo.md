@@ -1,6 +1,17 @@
 # To do
 
-Ideas to come back to, newest first. None has been agreed or started. What's left of catching up with Meep2 is a list of its own, in order, at the end of [meep2-december.md](Design/meep2-december.md).
+Ideas to come back to, newest first. None has been agreed or started. What Synesthesia still wants from Meep2 is in [meep2-prompts.md](Design/meep2-prompts.md).
+
+## Scripts and templates in the text
+
+From 24 December 2026, after scripts were coloured as Lua.
+
+- **Colour Liquid templates too.** Their `{{ … }}` and `{% … %}`, on a line or under `template = liquid:`.
+  - **Why:** they're the other language Meeplang holds, and the only one left plain.
+  - **Needs:** a small lexer. `meep lsp` marks where they are as it does for Lua.
+- **Open a script's or template's own file.** ⌘-clicking `#include "units.lua"` or `Render "morning.md.liquid"` could show it beside the canvas, as a verb's C# is.
+  - **Why:** half of a pipeline's logic can be in those files, and now they're a trip to another editor.
+  - **Needs:** the file read from the pipeline's host, so only local ones at first.
 
 ## Pipelines' own MCP servers
 
