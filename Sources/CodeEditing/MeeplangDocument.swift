@@ -292,7 +292,7 @@ public final class MeeplangDocument {
         try Data(text.utf8).write(to: URL(fileURLWithPath: path))
         savedText = text
         reloadWait?.cancel()
-        guard let pipeline, pipeline.state.isLive else {
+        guard let pipeline, pipeline.state.isLoaded else {
             status = .saved
             return
         }
@@ -397,7 +397,7 @@ public final class MeeplangDocument {
     /// edits naming modules by key can't be made.
     public var isReadyForEdits: Bool {
         guard let answer, answer.graph != nil, answer.current else { return false }
-        return pipeline?.state.isLive != true || answer.base != nil || baseProblem != nil
+        return pipeline?.state.isLoaded != true || answer.base != nil || baseProblem != nil
     }
 
     /// Waits until ``isReadyForEdits``, for at most `timeout`.
@@ -517,7 +517,7 @@ public final class MeeplangDocument {
     private func takeBase(of pipeline: MeepPipeline, on host: MeepHost) async {
         let uri = uri
         let name = pipeline.name
-        guard pipeline.state.isLive else {
+        guard pipeline.state.isLoaded else {
             // Stopped: keys stay as they are, and new ones carry on from them.
             guard lastBase != nil else { return }
             lastBase = nil

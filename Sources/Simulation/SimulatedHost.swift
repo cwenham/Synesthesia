@@ -85,8 +85,12 @@ public actor SimulatedHost: HostLink {
     /// Where its Listens are bound: as each says, or a made-up address.
     var listening: [ListenAddress] {
         pipelineSpecs.flatMap { spec in
-            spec.modules.indices.filter { spec.modules[$0].verb == "Listen" }.map { index in
-                ListenAddress(pipeline: spec.name, module: "m\(index + 1)", label: spec.label(index), address: spec.listenAddress(index))
+            // A pipeline on standby is loaded, but nothing of it is started, so its Listens aren't bound.
+            spec.modules.indices.filter { spec.modules[$0].verb == "Listen" && spec.state.isLive }.map { index in
+                ListenAddress(
+                    pipeline: spec.name, module: "m\(index + 1)", label: spec.label(index), address: spec.listenAddress(index),
+                    protocol: spec.modules[index].serves, token: spec.modules[index].token
+                )
             }
         }
     }
@@ -96,7 +100,7 @@ public actor SimulatedHost: HostLink {
         pipelineSpecs.flatMap { spec in
             spec.modules.indices.compactMap { index -> SendAddress? in
                 let module = spec.modules[index]
-                guard module.verb == "Fetch" || module.verb == "Send", let address = module.address else { return nil }
+                guard spec.state.isLive, module.verb == "Fetch" || module.verb == "Send", let address = module.address else { return nil }
                 let computed = address.contains("{")
                 return SendAddress(
                     pipeline: spec.name, module: "m\(index + 1)", label: spec.label(index), address: computed ? "\"\(address)\"" : address,
@@ -117,7 +121,10 @@ public actor SimulatedHost: HostLink {
 
     var summaries: [PipelineSummary] {
         pipelineSpecs.map {
-            PipelineSummary(name: $0.name, path: $0.path, state: .running, started: started, watching: $0.watching, graphVersion: $0.version)
+            PipelineSummary(
+                name: $0.name, path: $0.path, state: $0.state, started: started, reason: $0.reason, watching: $0.watching,
+                graphVersion: $0.version
+            )
         }
     }
 
@@ -312,7 +319,7 @@ public actor SimulatedHost: HostLink {
         var pipelines: [String: SimulatedReading.Pipeline] = [:]
         for spec in pipelineSpecs {
             // One pass works out every module's and link's counts; places are worked out only when they're asked for.
-            let (counts, links) = spec.flow(at: now)
+            let (counts, links) = spec.flow(at: spec.state.isLive ? now : 0)
             pipelines[spec.name] = SimulatedReading.Pipeline(
                 spec: spec, modules: counts, links: links,
                 busy: counts.indices.map { Int64((Double(counts[$0].handled) * spec.modules[$0].handlingTime * 1_000_000).rounded()) },
@@ -334,9 +341,9 @@ public actor SimulatedHost: HostLink {
 
     private func detail(of spec: PipelineSpec) -> PipelineDetail {
         PipelineDetail(
-            name: spec.name, path: spec.path, state: .running, started: started,
-            modules: spec.counts(at: elapsed), graphVersion: spec.graph.version, links: spec.linkCounts(at: elapsed),
-            watching: spec.watching
+            name: spec.name, path: spec.path, state: spec.state, started: started,
+            modules: spec.counts(at: spec.state.isLive ? elapsed : 0), graphVersion: spec.graph.version,
+            links: spec.linkCounts(at: spec.state.isLive ? elapsed : 0), reason: spec.reason, watching: spec.watching
         )
     }
 }
@@ -378,6 +385,10 @@ public struct PipelineSpec: Sendable {
     public var version = 1
     /// Whether the daemon says it's watching the file; nil, as a daemon from before Meep2 0278da4 says nothing.
     public var watching: Bool?
+    /// Where it is in its life: `standby` for one loaded here that another member of its group runs, whose counts stay at 0.
+    public var state = PipelineState.running
+    /// What the daemon says of its state, which isn't always a problem.
+    public var reason: String?
 
     /// One module, and how it treats what reaches it.
     public struct ModuleSpec: Sendable {
@@ -414,6 +425,23 @@ public struct PipelineSpec: Sendable {
         public var permissions: [String]?
         /// The share of what reaches it that its gate refuses, each refusal a `PermissionDenied` it emits.
         public var denies: Double
+        /// What its line's `@trust` lists; nil when it has none, so a verb that brings in text from outside is trusted
+        /// with nothing, and any other narrows nothing.
+        public var trust: [String]?
+        /// The short form of its parameters its tile shows, if Meep gives one.
+        public var summary: String?
+        /// The module Distribute made it a copy of, by index.
+        public var copyOf: Int?
+        /// For a Listen, the protocol it serves, such as `mcp`, and the name of the secret that opens it.
+        public var serves: String?
+        public var token: String?
+
+        /// What a daemon's graph would say its messages are trusted with.
+        var graphTrust: [String]? {
+            // Listen's messages, and what Fetch and Send get back over the network.
+            let isNetwork = verb == "Listen" || ["Fetch", "Send"].contains(verb) && ["HTTP", "TCP", "WebSocket"].contains(inflection)
+            return trust ?? (isNetwork ? [] : nil)
+        }
 
         /// The inflection a daemon would resolve it to, as Meep's own verbs have them: `HTTP` for a network verb with
         /// an http address, `Reply` for a Send without one, and otherwise the verb's own.
@@ -425,6 +453,7 @@ public struct PipelineSpec: Sendable {
             case "tcp"?: return "TCP"
             case "ws"?, "wss"?: return "WebSocket"
             case "file"?: return "File"
+            case "meep"?: return "Meep"
             default: return verb == "Send" ? "Reply" : verb
             }
         }
@@ -470,7 +499,8 @@ public struct PipelineSpec: Sendable {
                 key: "m\(index + 1)", number: index + 1, module: label(index), verb: module.verb, role: module.role,
                 inflections: [module.inflection],
                 span: GraphSpan(file: path, startLine: index + 1, startColumn: 1, endLine: index + 1, endColumn: 20),
-                name: module.name, under: module.from.first.map { "m\($0 + 1)" }, permissions: module.permissions
+                name: module.name, under: module.from.first.map { "m\($0 + 1)" }, copyOf: module.copyOf.map { "m\($0 + 1)" },
+                permissions: module.permissions, trust: module.graphTrust, summary: module.summary
             )
         }
         let links = modules.enumerated().flatMap { index, module in

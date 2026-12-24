@@ -89,7 +89,7 @@ struct ProbeColumn: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(probe.messages) { message in
-                            MessageRow(message: message, stage: stage, expanded: Binding(
+                            MessageRow(message: message, stage: stage, tapped: probe.tappedKey, expanded: Binding(
                                 get: { expanded.contains(message.id) },
                                 set: { if $0 { expanded.insert(message.id) } else { expanded.remove(message.id) } }
                             ))
@@ -157,6 +157,8 @@ struct SampleMenu: View {
 struct MessageRow: View {
     let message: TappedMessage
     let stage: PipelineStage
+    /// The module whose output it was seen at, by its key, for telling which modules it can have come through.
+    let tapped: String?
     @Binding var expanded: Bool
 
     var body: some View {
@@ -165,7 +167,9 @@ struct MessageRow: View {
             HStack(spacing: 6) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2).frame(width: 10)
                 // A type's name never breaks mid-word; the time and summary beside it give way first.
-                Text(message.type).foregroundStyle(message.isError ? .red : .primary).lineLimit(1).fixedSize()
+                Text(message.typeName).foregroundStyle(message.isError ? .red : .primary).lineLimit(1).fixedSize()
+                    .help(message.recordedAs == nil ? message.type
+                        : "Recorded, or sent by another daemon, as this type, which isn't loaded here; its fields are still there")
                 Text(Self.time.string(from: message.created)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if let refusal = message.refusal {
                     Text(refusal.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(refusal.text ?? refusal.summary)
@@ -194,10 +198,18 @@ struct MessageRow: View {
                         Text("fam").font(.caption).foregroundStyle(.secondary)
                         ForEach(Array(fam.enumerated()), id: \.offset) { _, ancestor in
                             if ancestor.isFromModule {
-                                Button("\(ancestor.type) from \(ancestor.emittedBy ?? "")") { pick(ancestor.emittedBy) }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                    .help("Pick out the module that made it")
+                                let maker = maker(of: ancestor)
+                                if case .module(let key) = maker {
+                                    Button("\(ancestor.type) from \(ancestor.emittedBy ?? "")") { stage.select([key]) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .help("Pick out the module that made it")
+                                } else {
+                                    Text("\(ancestor.type) from \(ancestor.emittedBy ?? "")")
+                                        .font(.caption).padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
+                                        .help(Self.whyNotPicked(maker, name: ancestor.emittedBy ?? ""))
+                                }
                             } else {
                                 // The pipeline's own verification, or a client's: Meep2's, not a module's.
                                 Text("\(ancestor.type)\(ancestor.maker.map { " from " + $0 } ?? "")")
@@ -216,10 +228,23 @@ struct MessageRow: View {
         .padding(.vertical, 2)
     }
 
-    /// Selects the module the daemon names as having made a message.
-    private func pick(_ module: String?) {
-        guard let module, let key = stage.modules.first(where: { $0.label == module || $0.name == module })?.key else { return }
-        stage.select([key])
+    /// The module the daemon names as having made an ancestor, as far as its name can tell.
+    private func maker(of ancestor: TappedMessage.Ancestor) -> MessageMaker {
+        guard let name = ancestor.emittedBy, let tapped, let graph = stage.pipeline.graph else { return .unknown }
+        return graph.maker(called: name, ofMessagesFrom: tapped)
+    }
+
+    /// Why an ancestor's maker can't be picked out on the canvas.
+    static func whyNotPicked(_ maker: MessageMaker, name: String) -> String {
+        switch maker {
+        case .module: ""
+        case .severalModules:
+            "More than one module here is called \(name), and the message doesn't say which made it"
+        case .maybeElsewhere:
+            "Messages come here whole from another pipeline or a recording, so \(name) may be a module of that one rather than this"
+        case .unknown:
+            "No module it can have come through is called \(name) now"
+        }
     }
 
     static let time: DateFormatter = {

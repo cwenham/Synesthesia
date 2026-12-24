@@ -62,10 +62,10 @@ final class TestViewer: Viewer {
 
     /// Counts come every 40 ms for every pipeline, or with `slowly`, only totals unless a pipeline is watched. Named
     /// `simulated`, the demo's flows between its pipelines are known; with `flows`, every pipeline's places come too.
-    init(slowly: Bool = false, name: String = "sim", flows: Bool = false) async throws {
+    init(slowly: Bool = false, name: String = "sim", flows: Bool = false, and more: [PipelineSpec] = []) async throws {
         canvasStage = ContinuumStage(continuum: continuum)
         let host = continuum.add(host: name, title: "Simulated", kind: .simulated)
-        let link = SimulatedHost(name: name, latency: .milliseconds(1))
+        let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more)
         let settings: HostSession.Settings = slowly ? .init(replanEvery: .milliseconds(50), rateScale: 2)
             : .init(leastDetail: .modules, replanEvery: .milliseconds(50), rateScale: 0.1, leastFlowDetail: flows ? .close : .none)
         let session = HostSession(host: host, settings: settings) { link }
@@ -277,6 +277,40 @@ struct ToolTests {
         defer { viewer.stop() }
         let (_, _, module) = try ContinuumTools.resolve(.string(address), in: viewer, needsPipeline: true)
         #expect(module?.key == "m3", "\(address)")
+    }
+
+    @Test func aNameThatCopiesShareAsksForAKey() async throws {
+        typealias Module = PipelineSpec.ModuleSpec
+        var copy = Module("Where", .filter, name: "Page", from: [1])
+        copy.copyOf = 2
+        let spread = PipelineSpec(name: "spread", modules: [
+            Module("Interval", .source, name: "Ticks", rate: 5), Module("Distribute", .router, from: [0]),
+            Module("Where", .filter, name: "Page", from: [1]), copy,
+        ])
+        let viewer = try await TestViewer(and: [spread])
+        defer { viewer.stop() }
+        let error = #expect(throws: ToolError.self) { try ContinuumTools.resolve("meep://sim/spread/Page", in: viewer, needsPipeline: true) }
+        #expect(error.map { "\($0)" }?.contains("m3, m4") == true)
+        let (_, _, module) = try ContinuumTools.resolve("meep://sim/spread/m4", in: viewer, needsPipeline: true)
+        #expect(module?.key == "m4")
+        let (json, _) = try await call(ContinuumTools.registry(for: viewer), "describe_pipeline", ["address": "meep://sim/spread"])
+        #expect(json?["modules"]?.array?.last?["copyOf"] == "m3")
+        #expect(json?["modules"]?.array?[1]["role"] == "router")
+    }
+
+    @Test func aPipelineOnStandbyIsntDescribedAsAFault() async throws {
+        var standby = PipelineSpec(name: "greenhouse", modules: [
+            .init("Listen", .inlet, name: "Readings", rate: 5), .init("WriteLine", .outlet, from: [0]),
+        ])
+        standby.state = .standby
+        standby.reason = "following strawberry.local, at frame 1204 of term 3"
+        let viewer = try await TestViewer(and: [standby])
+        defer { viewer.stop() }
+        let (json, _) = try await call(ContinuumTools.registry(for: viewer), "describe_pipeline", ["address": "meep://sim/greenhouse"])
+        #expect(json?["state"] == "standby")
+        #expect(json?["reason"] == "following strawberry.local, at frame 1204 of term 3")
+        #expect(json?["note"]?.string?.contains("isn't a fault") == true)
+        #expect(json?["modules"]?.array?.first?["trustedWith"] == "nothing: text from outside")
     }
 
     @Test func countsAreWatchedOverAPeriod() async throws {

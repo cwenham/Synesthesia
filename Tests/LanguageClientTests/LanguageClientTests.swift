@@ -358,5 +358,13 @@ struct VerbPermissionTests {
         #expect(entry.permissionNote == "Always needs meep.files.write.\nChecks meep.files.write, on each file it writes.")
         let plain = #"{"verb": "Where", "inflection": "Where", "role": "filter", "kind": "inflection", "parameters": [], "takes": [], "emits": []}"#
         #expect(try JSONDecoder().decode(VerbEntry.self, from: Data(plain.utf8)).permissionNote == nil)
+        #expect(try JSONDecoder().decode(VerbEntry.self, from: Data(plain.utf8)).trustNote == nil)
+    }
+
+    @Test func aVerbThatBringsInTextFromOutsideSaysSo() throws {
+        let json = #"{"verb": "Listen", "inflection": "HTTP", "role": "inlet", "kind": "source", "parameters": [], "takes": [], "emits": [], "untrusted": true}"#
+        let entry = try JSONDecoder().decode(VerbEntry.self, from: Data(json.utf8))
+        #expect(entry.untrusted == true)
+        #expect(entry.trustNote?.contains("text from outside") == true)
     }
 }

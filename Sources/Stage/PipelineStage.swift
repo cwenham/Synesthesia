@@ -550,7 +550,8 @@ public final class PipelineStage {
 
     private func detailText(for module: StageModule) -> String {
         let graphModule = module.graph
-        let parameter = graphModule?.parameters.first?.text
+        // Meep2's own short form says what its parameters mean, where it has one.
+        let parameter = graphModule?.summary ?? graphModule?.parameters.first?.text
         // A gate's permissions follow, so `@permission` needn't be shown as well.
         let modifiers = graphModule?.modifiers.filter { $0.name != "permission" }.map { "@\($0.name)" } ?? []
         var parts: [String] = []
@@ -872,7 +873,7 @@ public final class PipelineStage {
         let liveModules = Dictionary(pipeline.modules.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         let liveLinks = Dictionary(pipeline.links.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         if let text = textGraph {
-            let running = pipeline.state.isLive && !pipeline.modules.isEmpty
+            let running = pipeline.state.isLoaded && !pipeline.modules.isEmpty
             let file = URL(fileURLWithPath: text.file).standardizedFileURL.path
             shownModules = text.graph.modules.map { module in
                 let live = liveModules[module.key]

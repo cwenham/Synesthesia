@@ -59,6 +59,27 @@ struct PipelineStageTests {
         #expect(snapshot.texts.contains { $0.string == "Orders" })
     }
 
+    @Test func aScheduleIsShownInItsShortForm() async throws {
+        var morning = PipelineSpec.ModuleSpec("Interval", .source, name: "Morning", rate: 5)
+        morning.summary = "07:00 Mon–Fri"
+        let spec = PipelineSpec(name: "reports", modules: [morning, .init("Tap", .tap, from: [0]), .init("Distribute", .router, from: [1])])
+        let (pipeline, host, session) = try await simulated("reports", pipelines: [spec])
+        defer { session.stop() }
+        let snapshot = PipelineStage(pipeline: pipeline, host: host).frame(at: 1, viewSize: size)
+        #expect(snapshot.texts.contains { $0.string == "Interval 07:00 Mon–Fri" })
+        #expect(snapshot.tiles.count == 3)
+    }
+
+    @Test func eachRoleLooksLikeNoOther() {
+        let roles = Theme.standard.roles
+        for (index, role) in VerbRole.allCases.enumerated() {
+            for other in VerbRole.allCases.dropFirst(index + 1) {
+                #expect(roles[role].color != roles[other].color, "\(role) and \(other)")
+            }
+            #expect(roles[role].color != roles.unknown.color)
+        }
+    }
+
     @Test func everythingFitsInTheView() async throws {
         let (pipeline, host, session) = try await simulated("warehouse")
         defer { session.stop() }

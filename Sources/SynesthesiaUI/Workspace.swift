@@ -252,8 +252,10 @@ public final class Workspace {
             let target: Probe.Target
             switch saved.target {
             case .module(let key) where pipeline.module(key) == nil:
-                guard let found = pipeline.modules.first(where: { "\($0.label) out" == saved.label }) else { continue }
-                target = .module(found.key)
+                // Copies Distribute makes share a name, so one that several have doesn't say which it was on.
+                let found = pipeline.modules.filter { "\($0.label) out" == saved.label }
+                guard found.count == 1 else { continue }
+                target = .module(found[0].key)
             default:
                 target = saved.target
             }

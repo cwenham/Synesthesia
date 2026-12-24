@@ -30,10 +30,35 @@ struct HoverCardTests {
         #expect(image.width > 200)
     }
 
-    private func stage(for name: String) async throws -> (PipelineStage, HostSession) {
+    @Test func aCardIsAsTallAsItsWrappedText() throws {
+        let text = Text(String(repeating: "What it makes is trusted with nothing. ", count: 8))
+            .font(.caption).fixedSize(horizontal: false, vertical: true)
+        let card = try #require(render(text.cardStyle()))
+        let wrapped = try #require(render(text.frame(width: 340, alignment: .leading).cardStyle()))
+        #expect(abs(card.height - wrapped.height) <= 2)
+        let short = try #require(render(Text("Short").cardStyle()))
+        #expect(short.width < card.width / 2, "a short one is no wider than it needs")
+        #expect(short.height < card.height)
+    }
+
+    @Test func aListenersCardSaysWhatItServesAndWhatItsTrustedWith() async throws {
+        var tools = PipelineSpec.ModuleSpec("Listen", .inlet, name: "Tools", rate: 5, address: "http://127.0.0.1:7400/mcp/")
+        tools.serves = "mcp"
+        tools.token = "notes-mcp"
+        var morning = PipelineSpec.ModuleSpec("Interval", .source, name: "Morning", rate: 5)
+        morning.summary = "07:00 Mon–Fri"
+        morning.trust = ["meep.data.write"]
+        let spec = PipelineSpec(name: "notes", modules: [tools, .init("WriteLine", .outlet, from: [0, 2]), morning])
+        let (stage, session) = try await stage(for: "notes", pipelines: [spec])
+        defer { session.stop() }
+        save(try #require(render(HoverCard(hit: .tile("m1"), stage: stage))), as: "card-listen")
+        save(try #require(render(HoverCard(hit: .tile("m3"), stage: stage))), as: "card-trust")
+    }
+
+    private func stage(for name: String, pipelines: [PipelineSpec] = PipelineSpec.demo) async throws -> (PipelineStage, HostSession) {
         let continuum = Continuum()
         let host = continuum.add(host: "sim", kind: .simulated)
-        let link = SimulatedHost(name: "sim", latency: .milliseconds(1))
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), pipelines: pipelines)
         let session = HostSession(host: host, settings: .init(leastDetail: .modules, replanEvery: .milliseconds(50), rateScale: 0.1)) { link }
         session.start()
         while host.pipeline(name)?.links.first?.isCounted != true || (host.pipeline(name)?.modules.first?.rates[.emitted] ?? 0) == 0 {

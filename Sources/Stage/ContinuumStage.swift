@@ -424,12 +424,14 @@ public final class ContinuumStage {
         let current = host.isReachable && pipeline.state.isLive
         let busiest = pipeline.modules.map(\.load).max() ?? 0
         let heat = look.heat(busiest)
-        let stroke: StageColor = !current ? look.unreachable : pipeline.errorRate > 0 ? theme.colors.error.mixed(with: look.districtStroke, by: 0.4)
+        // On standby it's where it should be: quiet, but not drawn as something that has gone.
+        let waits = host.isReachable && pipeline.state == .standby
+        let stroke: StageColor = waits ? look.districtStroke : !current ? look.unreachable : pipeline.errorRate > 0 ? theme.colors.error.mixed(with: look.districtStroke, by: 0.4)
             : look.districtStroke.mixed(with: heat, by: 0.35)
         snapshot.regions.append(StageRegion(
             id: "district:\(pipeline.id)", frame: frame, cornerRadius: look.districtCorner,
             fill: look.districtFill.mixed(with: heat, by: current ? Float(min(busiest, 1)) * 0.22 : 0).with(alpha: look.districtFill.w * opacity),
-            stroke: stroke.with(alpha: opacity), strokeWidth: 1.2, isDashed: !current,
+            stroke: stroke.with(alpha: opacity), strokeWidth: 1.2, isDashed: !current && !waits,
             isHovered: hovered == .pipeline(pipeline.address), isSelected: selected == pipeline.address
         ))
 
@@ -936,7 +938,8 @@ public struct PipelineSummaryLine {
 
     @MainActor public init(_ pipeline: MeepPipeline, current: Bool) {
         guard current else {
-            line = pipeline.state.isLive ? "as last seen" : pipeline.state.rawValue
+            line = pipeline.state.isLive ? "as last seen"
+                : pipeline.state == .standby ? "on standby: another member of its group runs it" : pipeline.state.rawValue
             return
         }
         var parts = ["\(StageFormat.rate(pipeline.intake)) in"]

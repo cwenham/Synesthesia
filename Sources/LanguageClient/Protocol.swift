@@ -194,7 +194,9 @@ public struct VerbEntry: Codable, Sendable, Equatable {
     public struct Parameter: Codable, Sendable, Equatable {
         /// In kebab case, as Meeplang writes it.
         public var name: String
-        /// In Meeplang's words: text, number, duration, bool, time, choice, list of …, and so on.
+        /// In Meeplang's words: text, number, duration, duration or schedule, time zone, module or condition, bool, time,
+        /// choice, list of …, and so on, or a C# type's name, such as `TableName`. One that isn't known is written as
+        /// Meeplang.
         public var type: String
         /// Whether it's the value written straight after the verb.
         public var positional: Bool
@@ -205,6 +207,10 @@ public struct VerbEntry: Codable, Sendable, Equatable {
         public var `default`: String?
         public var choices: [String]?
         public var description: String?
+
+        /// Whether it stands for any number of `column=value`s, as Insert's and Update's `columns` does, rather than a
+        /// parameter written by its name.
+        public var isNamedValues: Bool { type == "NamedValues" }
     }
 
     public struct Emitted: Codable, Sendable, Equatable {
@@ -248,11 +254,20 @@ public struct VerbEntry: Codable, Sendable, Equatable {
     /// What it checks in its own code against what it touches, as "meep.files.write, on each file it writes"
     /// (`[ChecksPermission]`, Meep2 phase 6).
     public var checks: [String]?
+    /// Whether it brings in text from outside, so what it makes is trusted with nothing verified before it unless its
+    /// line says `@trust`. Nil from a `meep lsp` that doesn't say.
+    public var untrusted: Bool?
 
     /// What it needs and checks, one to a line, for a description: nil when it needs nothing.
     public var permissionNote: String? {
         let lines = (requires ?? []).map { "Always needs \($0)." } + (checks ?? []).map { "Checks \($0)." }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// What bringing in text from outside means for what's under it, for a description: nil when it doesn't.
+    public var trustNote: String? {
+        guard untrusted == true else { return nil }
+        return "Brings in text from outside: what it makes can't choose a file or a host, or pass a gate, unless its line says @trust or a Verify vouches for it."
     }
 }
 

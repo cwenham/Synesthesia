@@ -31,6 +31,50 @@ struct NewModuleTests {
         #expect(NewModule.line(for: interval, values: ["period": "1s"], name: "") == "Interval 1s")
     }
 
+    @Test func keywordParametersAreWrittenWithoutAnEqualsSign() throws {
+        let delete = try verb("""
+            {"verb": "Delete", "inflection": "Delete", "role": "outlet", "kind": "passthrough", "takes": [], "emits": [],
+             "parameters": [
+               {"name": "from", "type": "TableName", "positional": false, "required": false, "perMessage": false},
+               {"name": "where", "type": "TextWithValues", "positional": false, "required": false, "perMessage": false},
+               {"name": "database", "type": "text", "positional": false, "required": false, "perMessage": false}]}
+            """)
+        #expect(NewModule.line(for: delete, values: ["from": "Orders", "where": #""Total = 0""#, "database": "shop"], name: nil)
+            == #"Delete from Orders where "Total = 0" database="shop""#)
+        let batch = try verb("""
+            {"verb": "Batch", "inflection": "Origin", "role": "step", "kind": "inflection", "takes": [], "emits": [],
+             "parameters": [{"name": "by", "type": "OriginReference", "positional": false, "required": true, "perMessage": false},
+                            {"name": "within", "type": "duration", "positional": false, "required": false, "perMessage": false}]}
+            """)
+        #expect(NewModule.line(for: batch, values: ["by": "fam.Orders", "within": "1m"], name: "Together") == "Batch.Origin by fam.Orders within=1m as Together")
+        // Insert's columns are any number of column=value, written as they are.
+        let insert = try verb("""
+            {"verb": "Insert", "inflection": "Insert", "role": "outlet", "kind": "passthrough", "takes": [], "emits": [],
+             "parameters": [
+               {"name": "into", "type": "TableName", "positional": false, "required": false, "perMessage": false},
+               {"name": "columns", "type": "NamedValues", "positional": false, "required": false, "perMessage": false}]}
+            """)
+        #expect(NewModule.line(for: insert, values: ["into": "Readings", "columns": "sensor=msg.Name value=msg.Value"], name: nil)
+            == "Insert into Readings sensor=msg.Name value=msg.Value")
+    }
+
+    @Test(arguments: [
+        ("5m", "5m"), ("1h30m", "1h30m"), ("1.5s", "1.5s"), ("500ms", "500ms"), ("daily", "daily"), ("Often", "Often"),
+        ("07:00", #""07:00""#), ("07:00 on weekdays", #""07:00 on weekdays""#), ("every 15m between 09:00 and 17:00", #""every 15m between 09:00 and 17:00""#),
+        (#""07:00 on weekdays""#, #""07:00 on weekdays""#),
+    ])
+    func aScheduleIsQuotedAndAPeriodIsnt(typed: String, written: String) {
+        #expect(NewModule.quoted(typed, as: "duration or schedule") == written)
+    }
+
+    @Test func aTimeZoneIsQuotedWhenItMustBe() {
+        #expect(NewModule.quoted("Europe/London", as: "time zone") == #""Europe/London""#)
+        #expect(NewModule.quoted("UTC", as: "time zone") == "UTC")
+        // A type this version doesn't know is written as Meeplang, just as it's typed.
+        #expect(NewModule.quoted("lua'return 1'", as: "EmbeddedScript") == "lua'return 1'")
+        #expect(!NewModule.isPhrase("", as: "duration or schedule"), "an emptied field takes the value out")
+    }
+
     @Test func editsAreSaidInWords() {
         #expect(EditWords.describe(.insert("Where x", after: "m3")) == "insert Where x after m3")
         #expect(EditWords.describe(.setModifier("+0", "buffer", to: "10")) == "set @buffer=10 on the module edit 1 adds")

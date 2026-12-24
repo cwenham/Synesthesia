@@ -66,6 +66,33 @@ struct ContinuumStageTests {
         }
     }
 
+    @Test func aPipelineOnStandbyIsQuietNotGone() async throws {
+        var standby = try #require(PipelineSpec.demo.first { $0.name == "ticker" })
+        standby.state = .standby
+        var stopped = try #require(PipelineSpec.demo.first { $0.name == "warehouse" })
+        stopped.state = .stopped
+        let continuum = Continuum()
+        let host = continuum.add(host: "sim", kind: .simulated)
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), pipelines: PipelineSpec.demo.filter { $0.name == "orders" } + [standby, stopped])
+        let session = HostSession(host: host, settings: .init(replanEvery: .milliseconds(30), rateScale: 0.1)) { link }
+        session.start()
+        defer { session.stop() }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while host.pipelines.count < 3 || host.pipeline("orders")?.graph == nil {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let canvas = ContinuumStage(continuum: continuum)
+        let snapshot = canvas.frame(at: 1, viewSize: size)
+        func district(_ name: String) -> StageRegion? {
+            host.pipeline(name).flatMap { pipeline in snapshot.regions.first { $0.id == "district:\(pipeline.id)" } }
+        }
+        #expect(try #require(district("orders")).isDashed == false)
+        #expect(try #require(district("ticker")).isDashed == false, "waiting its turn, not missing")
+        #expect(try #require(district("warehouse")).isDashed)
+        #expect(PipelineSummaryLine(host.pipeline("ticker")!, current: false).line.contains("standby"))
+    }
+
     @Test func showingSomethingZoomsToItAndSetsTheLevel() async throws {
         let (continuum, sessions) = try await mesh()
         defer { sessions.forEach { $0.stop() } }

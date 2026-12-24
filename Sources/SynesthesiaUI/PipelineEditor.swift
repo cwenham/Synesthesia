@@ -332,6 +332,9 @@ public final class PipelineEditor: StageEditing {
 
 /// A new module's line, from its verb and the values given for its parameters.
 public enum NewModule {
+    /// What a module's name is for, for the fields that take one.
+    public static let whyName = "Its name, given with as, which edits and other modules can use. A named module also keeps its saved state when its parameters change, or when it's taken out and put back within 7 days."
+
     /// The line to write: the verb (with its inflection when it has several), the value after the verb, named values,
     /// and its name. Text values are quoted if they aren't already.
     public static func line(for verb: VerbEntry, values: [String: String], name: String?) -> String {
@@ -339,15 +342,42 @@ public enum NewModule {
         for parameter in verb.parameters {
             guard let raw = values[parameter.name]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { continue }
             let value = quoted(raw, as: parameter.type)
-            parts.append(parameter.positional ? value : "\(parameter.name)=\(value)")
+            // Insert's and Update's columns are written as they are, sensor=msg.Name value=msg.Value, not under a name.
+            if parameter.isNamedValues {
+                parts.append(value)
+                continue
+            }
+            parts.append(parameter.positional ? value : GraphParameter.written(parameter.name, value))
         }
         if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty { parts.append("as \(name)") }
         return parts.joined(separator: " ")
     }
 
-    /// Text is written in quotes in Meeplang; a value typed without them gets them.
+    /// Text is written in quotes in Meeplang; a value typed without them gets them. So do a schedule, such as
+    /// `07:00 on weekdays`, unlike the period it can be instead, and a time zone such as `Europe/London`.
     public static func quoted(_ value: String, as type: String) -> String {
-        guard type == "text" || type == "path", !value.hasPrefix("\"") else { return value }
+        let needsQuotes = switch type {
+        case "text", "path": true
+        default: isPhrase(value, as: type)
+        }
+        guard needsQuotes, !value.hasPrefix("\"") else { return value }
         return "\"" + value.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// Whether `value` is a schedule or a time zone that Meeplang can only read in quotes, rather than a period, a
+    /// constant's name or something already quoted. A time such as `07:00` is one: without quotes, Meep would take it for
+    /// a period of seven hours, and refuses it.
+    public static func isPhrase(_ value: String, as type: String) -> Bool {
+        guard !value.isEmpty, !value.hasPrefix("\"") else { return false }
+        let isName = value.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil
+        switch type {
+        case "duration or schedule":
+            let isPeriod = value.wholeMatch(of: /([0-9]+(\.[0-9]+)?(ms|[a-z]))+/) != nil
+            return !isPeriod && !isName
+        case "time zone":
+            return !isName
+        default:
+            return false
+        }
     }
 }

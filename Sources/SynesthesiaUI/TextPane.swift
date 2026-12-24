@@ -160,7 +160,7 @@ struct TextHeader: View {
     }
 
     private var saveHelp: String {
-        document.pipeline?.state.isLive == true
+        document.pipeline?.state.isLoaded == true
             ? "Save (⌘S). A daemon watching the file reloads it, keeping each module's state."
             : "Save (⌘S)."
     }

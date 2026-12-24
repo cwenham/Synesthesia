@@ -195,7 +195,11 @@ struct PipelineCard: View {
                     row("Handling", "p50 \(StageFormat.duration(median)), p99 \(StageFormat.duration(tail))")
                 }
             }
-            if !current { Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange) }
+            if host?.isReachable == true, pipeline.state == .standby {
+                Text(pipeline.stateHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if !current {
+                Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange)
+            }
             Text("Double-click to zoom in.").font(.caption).foregroundStyle(.secondary)
         }
         .cardStyle()
@@ -261,12 +265,28 @@ struct HostCard: View {
 extension View {
     /// The hover cards' look: dark, rounded, left-aligned.
     func cardStyle() -> some View {
-        font(.callout)
+        WrappedToWidth(most: 340) { self }
+            .font(.callout)
             .padding(10)
-            .frame(maxWidth: 360, alignment: .leading)
             .background(Color(white: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.14)))
             .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Its content at its own width, or `most` if that's less, and as tall as its text is once wrapped to that. A card sits
+/// under `.fixedSize()`, where `.frame(maxWidth:)` would take its height from the text before it's wrapped, and the
+/// lines would spill over the card's edges.
+struct WrappedToWidth: Layout {
+    let most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0, most)
+        return CGSize(width: width, height: subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil)) }
     }
 }
 
@@ -285,12 +305,7 @@ struct HoverCard: View {
                 if let link = stage.link(key) { wireCard(link) }
             }
         }
-        .font(.callout)
-        .padding(10)
-        .frame(maxWidth: 340, alignment: .leading)
-        .background(Color(white: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.14)))
-        .environment(\.colorScheme, .dark)
+        .cardStyle()
     }
 
     @ViewBuilder private func moduleCard(_ module: StageModule) -> some View {
@@ -298,8 +313,14 @@ struct HoverCard: View {
         Text(module.label).font(.headline)
         Text(describe(module)).foregroundStyle(.secondary)
         if let graph, !graph.parameters.isEmpty {
-            Text(graph.parameters.map(\.text).joined(separator: " ")).font(.callout.monospaced())
+            Text(graph.parameters.map(\.written).joined(separator: " ")).font(.callout.monospaced())
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        if let role = module.role {
+            Text(role.meaning + ".").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let original = graph?.copyOf {
+            Text("A copy of \(stage.module(original)?.label ?? original) that Distribute made.").font(.caption).foregroundStyle(.secondary)
         }
         if let graph {
             Text("\((graph.span.file as NSString).lastPathComponent), line \(graph.span.startLine)").font(.caption).foregroundStyle(.secondary)
@@ -308,6 +329,16 @@ struct HoverCard: View {
             Label(module.role == .source || module.role == .inlet
                   ? "Gated: the pipeline must hold \(Self.list(needs)) for it to start"
                   : "Gated: a message needs \(Self.list(needs)) to reach it", systemImage: "lock.fill")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        if let trust = graph?.trust {
+            Label(trust.isEmpty
+                  ? "Text from outside: what it makes is trusted with nothing, so it can't choose a file or a host, or pass a gate, unless it's verified first"
+                  : "What it makes is trusted only with \(Self.list(trust)), of what was verified before it", systemImage: "tray.and.arrow.down.fill")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(listens(of: module), id: \.self) { listen in
+            Label(Self.describe(listen), systemImage: "antenna.radiowaves.left.and.right")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
         }
         Divider()
@@ -326,6 +357,18 @@ struct HoverCard: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// Where it's bound, while it runs, when its daemon says.
+    private func listens(of module: StageModule) -> [ListenAddress] {
+        (stage.host?.listens ?? []).filter { $0.pipeline == stage.pipeline.name && $0.module == module.key }
+    }
+
+    /// Where a Listen is bound, what it serves there, and what opens it, which is a secret's name and never its value.
+    static func describe(_ listen: ListenAddress) -> String {
+        var text = listen.protocol.map { "Serves \($0.uppercased()) at \(listen.address)" } ?? "Listening at \(listen.address)"
+        if let token = listen.token { text += ", opened with the secret named \(token)" }
+        return text
     }
 
     static func list(_ names: [String]) -> String {
@@ -347,7 +390,12 @@ struct HoverCard: View {
                 }
             }
         }
-        if !current { Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange) }
+        if stage.host?.isReachable == true, stage.pipeline.state == .standby {
+            Text("On standby: another member of its group runs it, so it isn't started here.").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if !current {
+            Text("Not current: these are the counts when last seen.").font(.caption).foregroundStyle(.orange)
+        }
     }
 
     @ViewBuilder private func wireCard(_ shown: StageLink) -> some View {

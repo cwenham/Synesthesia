@@ -97,7 +97,7 @@ struct ContractTests {
     @Test func aGraphReadsWithRolesPortsAndSpans() throws {
         let graph = try MeepJSON.decoder.decode(PipelineGraph.self, from: fixture("busy-graph"))
         #expect(graph.modules.map(\.key) == ["m1", "m2", "m3", "m4", "m5"])
-        #expect(graph.modules.map(\.verbRole) == [.source, .filter, .outlet, .step, .outlet])
+        #expect(graph.modules.map(\.verbRole) == [.source, .filter, .outlet, .tap, .outlet])
         let tap = try #require(graph.links.first { $0.to == "m4" })
         #expect(tap.from == "m2")
         #expect(tap.linkPort == .errors)

@@ -166,9 +166,12 @@ final class SimulatedSubscription: HostSubscription, @unchecked Sendable {
                 let changedTotals = totals.filter { last.hostTotals[$0.key] != $0.value }
                 if !changedTotals.isEmpty { hostUpdate.totals = changedTotals.mapValues { $0 } }
                 last.hostTotals = totals
-                let states = ["running": reading.summaries.count]
+                let states = reading.summaries.reduce(into: [String: Int]()) { $0[$1.state.rawValue, default: 0] += 1 }
                 if states != last.states {
-                    hostUpdate.states = states.mapValues { $0 }
+                    // Null for a state no pipeline is in now.
+                    var changed: [String: Int?] = states.mapValues { $0 }
+                    for gone in last.states.keys where states[gone] == nil { changed[gone] = .some(nil) }
+                    hostUpdate.states = changed
                     last.states = states
                 }
                 if last.listens != reading.listening {

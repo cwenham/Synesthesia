@@ -26,6 +26,9 @@ Compared with section 10 of [architecture-round-1.md](architecture-round-1.md):
 | 7 | Flow evidence and the boundary | 8, the boundary |
 | 8 | The iPad: LSP over the daemon, mutual TLS | 11, the iPad |
 | 9 | Each host's own verb catalogue and build | 10, the code level (after it) |
+| 10 | What a daemon's TLS listener is | Setting a host up through SSH |
+| 11 | `meep://` in the flows | 8, the boundary (after it) |
+| 12 | Which pipeline made an ancestor | 6, probes (after it) |
 
 **Done:**
 
@@ -35,6 +38,9 @@ Compared with section 10 of [architecture-round-1.md](architecture-round-1.md):
 - **4,** in Meep2 0278da4, with 001842b, which pairs unchanged modules wherever they now are (Q195). Synesthesia's step 5 uses it. Both are on Meep2's `main`.
 - **5,** in Meep2 0c83a49, on `main`. Synesthesia's step 7 uses it.
 - **7,** in Meep2 a5de139, on `main`, with the answers to Q212–221 (report: `docs/Design/Chat/flows.md` there). Synesthesia's step 8 uses it. Sampled traces for tracers (Q219) wait for a prompt of their own, after step 8.
+
+- **8, in part:** mutual TLS came with phase 7. `meep lsp` over the daemon's `/ws` isn't built.
+- **9, in part:** `version` is now `2.0.N`, which differs between builds, though without the commit. `GET /verbs` isn't built.
 
 **Not needed yet:** 6. Step 7 didn't need `meep run` to join a daemon, so it waits until it's wanted.
 
@@ -234,6 +240,33 @@ Written 29 November 2026 while bringing Synesthesia up to date with the permissi
 > Separately, `meep trust issue` took 12 seconds on strawberry.local (a Raspberry Pi 4) from a self-contained linux-arm64 build, where `meep trust list` took 2: worth a look if it's more than start-up.
 >
 > If design questions come up, ask them in the numbered style of the design rounds. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
+
+## 11. `meep://` in the flows
+
+Written 24 December 2026 while bringing Synesthesia up to date with Meep2 (`docs/Design/meep2-december.md` there), against Meep2's `main` at 5c3aa9d.
+
+> Synesthesia is the Swift app in `~/Projects/Synesthesia`. It draws the flows between hosts from what the daemon's subscription gives: `sending` for declared flows, and `arrivals`, `destinations` and `bytes` for observed ones (your report `docs/Design/Chat/flows.md`).
+>
+> `meep://` is missing from these. A `Listen "meep://…"` is in `listening`, but a `Send "meep://…"` isn't in `sending`, and neither counts arrivals, destinations or bytes. So two daemons joined by `meep://`, the clearest flow there is, are drawn as if nothing passes between them. `synesthesia-handover.md` gives the cause: `Peers.EndpointOf` doesn't know the scheme, and `MeepSend` and `MeepListen` don't tally.
+>
+> Make `meep://` count as the other transports do: the Send's address in `sending`, messages, bytes and failures by destination, and arrivals by origin. Both ends know each other's daemon ID, so give it in each. Add a test with two daemons, and measure the cost on a busy pair against `main`.
+>
+> If design questions come up, ask them in the numbered style of the design rounds. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
+
+## 12. Which pipeline made an ancestor
+
+Written 24 December 2026, with prompt 11.
+
+> Synesthesia, the Swift app in `~/Projects/Synesthesia`, shows a tapped message with its ancestors, and picks out on the canvas the module that made each, from `emittedBy`.
+>
+> A message that came over `meep://` or from `Replay` keeps the `emittedBy` of the pipeline that first made it, which may be another pipeline, on another host. Nothing in the JSON says so. If this pipeline has a module of the same name, a client can pick out the wrong one. Copies made by `Distribute` share a name too (Q711). Synesthesia now picks nothing out when either could be the case, which loses many it could have shown.
+>
+> In the JSON of messages and their ancestors (`MessageJson`), add:
+>
+> - **The emitting module's key** (`m5`), when this pipeline made the message, so that copies are told apart.
+> - **Where it came from otherwise:** the other pipeline's name and its daemon's ID, for `meep://`; that it came from a recording, for `Replay`. Say what's known for an ancestor from further back, and for a `MessageStub`.
+>
+> Keep `emittedBy` as it is, for other clients. If design questions come up, ask them in the numbered style of the design rounds. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
 
 ## A second daemon removes the running one's socket
 

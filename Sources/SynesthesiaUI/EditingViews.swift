@@ -49,6 +49,8 @@ struct ModuleInspector: View {
         ("no-errors", false, "Takes no errors from the module above it."),
         ("bypass", false, "Passes messages on without handling them."),
         ("accept-expired", false, "Takes messages that have expired."),
+        ("trust", true, "What the messages it makes are trusted with, of what was verified before them: none, all, or permissions in quotes."),
+        ("state", true, "Where its state is kept: none doesn't save it, and local keeps it on this daemon."),
     ]
 
     private var entry: VerbEntry? {
@@ -99,8 +101,8 @@ struct ModuleInspector: View {
                 }
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
                     GridRow {
-                        Text("name").foregroundStyle(.secondary).help("Its name, given with as, which edits and other modules can use.")
-                        InspectorField(current: module.name ?? "", placeholder: module.module, help: "Its name, with as") {
+                        Text("name").foregroundStyle(.secondary).help(NewModule.whyName)
+                        InspectorField(current: module.name ?? "", placeholder: module.module, help: NewModule.whyName) {
                             editor.rename(key, to: $0)
                         }
                     }
@@ -111,7 +113,10 @@ struct ModuleInspector: View {
                                 .lineLimit(1)
                                 .help(parameter.help)
                             InspectorField(current: parameter.current, placeholder: parameter.placeholder, help: parameter.help) {
-                                editor.set(key, parameter: parameter.positional ? nil : parameter.name, to: $0)
+                                let value = $0.trimmingCharacters(in: .whitespaces)
+                                let phrase = NewModule.isPhrase(value, as: parameter.type)
+                                editor.set(key, parameter: parameter.positional ? nil : parameter.name,
+                                           to: phrase ? NewModule.quoted(value, as: parameter.type) : value)
                             }
                         }
                     }
@@ -129,6 +134,7 @@ struct ModuleInspector: View {
         var name: String
         var label: String
         var positional: Bool
+        var type: String
         var required: Bool
         var current: String
         var placeholder: String
@@ -140,20 +146,21 @@ struct ModuleInspector: View {
     private var parameters: [Parameter] {
         let written = module.parameters
         var list: [Parameter] = []
-        for parameter in entry?.parameters ?? [] {
+        // The columns Insert and Update are given are written by their own names, so they're among the others below.
+        for parameter in entry?.parameters ?? [] where !parameter.isNamedValues {
             let value = written.first { parameter.positional ? $0.name == nil : $0.name == parameter.name }?.text ?? ""
             var help = parameter.name + ": " + parameter.type
             if parameter.perMessage { help += ", worked out for each message" }
             if parameter.required { help += ", required" }
             if let description = parameter.description { help += ". " + description }
             list.append(Parameter(
-                name: parameter.name, label: parameter.name, positional: parameter.positional, required: parameter.required,
+                name: parameter.name, label: parameter.name, positional: parameter.positional, type: parameter.type, required: parameter.required,
                 current: value, placeholder: parameter.default ?? parameter.type, help: help
             ))
         }
         for extra in written where !list.contains(where: { extra.name == nil ? $0.positional : $0.name == extra.name }) {
             list.append(Parameter(
-                name: extra.name ?? "value", label: extra.name ?? "value", positional: extra.name == nil, required: false,
+                name: extra.name ?? "value", label: extra.name ?? "value", positional: extra.name == nil, type: "", required: false,
                 current: extra.text, placeholder: "", help: extra.name ?? "The value written after the verb"
             ))
         }
@@ -193,6 +200,7 @@ struct ModuleInspector: View {
         case "buffer": "100"
         case "expires": "1m"
         case "on-error": "drop"
+        case "trust", "state": "none"
         default: nil
         }
     }
@@ -290,6 +298,9 @@ struct VerbPalette: View {
                 if verb.permissionNote != nil {
                     Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
                 }
+                if verb.untrusted == true {
+                    Image(systemName: "tray.and.arrow.down.fill").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             if let description = verb.description {
                 Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -299,7 +310,7 @@ struct VerbPalette: View {
         .contentShape(Rectangle())
         .onTapGesture { add(verb) }
         .onDrag { NSItemProvider(object: VerbDrag.payload(for: verb) as NSString) }
-        .help([[name, verb.description].compactMap { $0 }.joined(separator: ": "), verb.permissionNote].compactMap { $0 }.joined(separator: "\n\n"))
+        .help([[name, verb.description].compactMap { $0 }.joined(separator: ": "), verb.permissionNote, verb.trustNote].compactMap { $0 }.joined(separator: "\n\n"))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(name)
         .accessibilityAddTraits(.isButton)
@@ -357,11 +368,11 @@ struct NewModuleForm: View {
                     }
                 }
                 GridRow {
-                    Text("name").foregroundStyle(.secondary)
-                    TextField("none", text: $name).textFieldStyle(.roundedBorder).frame(minWidth: 180)
+                    Text("name").foregroundStyle(.secondary).help(NewModule.whyName)
+                    TextField("none", text: $name).textFieldStyle(.roundedBorder).frame(minWidth: 180).help(NewModule.whyName)
                 }
             }
-            Text("* Required. Text is quoted for you; anything else is written as Meeplang.")
+            Text("* Required. Text and schedules are quoted for you; anything else is written as Meeplang.")
                 .font(.caption).foregroundStyle(.secondary)
             Text(NewModule.line(for: verb, values: values, name: name))
                 .font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)

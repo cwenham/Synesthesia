@@ -97,6 +97,8 @@ public struct Theme: Sendable, Equatable, Codable {
         public var filter: RoleStyle
         public var step: RoleStyle
         public var outlet: RoleStyle
+        public var tap: RoleStyle
+        public var router: RoleStyle
         /// A module whose verb's role isn't known.
         public var unknown: RoleStyle
 
@@ -107,6 +109,8 @@ public struct Theme: Sendable, Equatable, Codable {
             case .filter: filter
             case .step: step
             case .outlet: outlet
+            case .tap: tap
+            case .router: router
             case nil: unknown
             }
         }
@@ -374,6 +378,8 @@ extension Theme {
             filter: RoleStyle(color: StageColor(hex: 0xFF52D9), shape: .filter), // magenta
             step: RoleStyle(color: StageColor(hex: 0xFFC23D), shape: .rectangle), // amber
             outlet: RoleStyle(color: StageColor(hex: 0x6CFF8E), shape: .send), // green
+            tap: RoleStyle(color: StageColor(hex: 0xC9D4FF), shape: .rectangle), // pale lilac: a pastel, unlike the rest
+            router: RoleStyle(color: StageColor(hex: 0xD4F53C), shape: .rectangle), // lime
             unknown: RoleStyle(color: StageColor(hex: 0xB8BCC6), shape: .rectangle)
         ),
         colors: Colors(
@@ -412,7 +418,7 @@ extension Theme {
 
     /// What decides where tiles go: when it changes, the pipeline is laid out again.
     var layoutMetrics: LayoutMetrics {
-        LayoutMetrics(tiles: tiles, labels: labels, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.unknown].map(\.shape))
+        LayoutMetrics(tiles: tiles, labels: labels, shapes: [roles.source, roles.inlet, roles.filter, roles.step, roles.outlet, roles.tap, roles.router, roles.unknown].map(\.shape))
     }
 
     struct LayoutMetrics: Equatable {

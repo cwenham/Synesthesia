@@ -89,12 +89,20 @@ public struct ListenAddress: Codable, Sendable, Equatable, Hashable {
     public var module: String
     public var label: String
     public var address: String
+    /// The protocol it serves there, such as `mcp` for a pipeline's own MCP server; nil for a plain Listen.
+    public var `protocol`: String?
+    /// The name of the vault secret that opens it, never its value; nil when it needs none.
+    public var token: String?
 
-    public init(pipeline: String, module: String, label: String, address: String) {
+    public init(
+        pipeline: String, module: String, label: String, address: String, protocol: String? = nil, token: String? = nil
+    ) {
         self.pipeline = pipeline
         self.module = module
         self.label = label
         self.address = address
+        self.protocol = `protocol`
+        self.token = token
     }
 }
 
@@ -129,6 +137,9 @@ public struct SendAddress: Codable, Sendable, Equatable, Hashable {
 /// Where a pipeline is in its life.
 public enum PipelineState: String, Codable, Sendable, CaseIterable {
     case starting, running, restarting, stopping, finished, failed, stopped
+    /// Loaded here, with a graph, but running on another member of its Raft group, whose state this daemon follows. None
+    /// of its modules are started here, so its counts stay at 0. It isn't a fault; its `reason` says whom it follows.
+    case standby
     /// A state a newer daemon has that this version doesn't know.
     case unknown
 
@@ -138,6 +149,9 @@ public enum PipelineState: String, Codable, Sendable, CaseIterable {
 
     /// Whether it may still be sending counts.
     public var isLive: Bool { self == .starting || self == .running || self == .restarting || self == .stopping }
+
+    /// Whether the daemon has it loaded, so its graph, its keys and its text are the daemon's: live, or on standby.
+    public var isLoaded: Bool { isLive || self == .standby }
 }
 
 /// A pipeline the daemon runs, or ran recently.
@@ -328,7 +342,7 @@ public struct ModuleStats: Codable, Sendable, Equatable {
 }
 
 /// What a verb does with messages, which the canvas shows as the module's shape.
-public enum VerbRole: String, Codable, Sendable {
+public enum VerbRole: String, Codable, Sendable, CaseIterable {
     /// Makes messages itself, as Interval does. A circle.
     case source
     /// A source whose messages come in from outside, as Listen's do. A triangle pointing left.
@@ -337,8 +351,25 @@ public enum VerbRole: String, Codable, Sendable {
     case filter
     /// Sends messages out of the pipeline, as Send does. A triangle pointing right.
     case outlet
+    /// Receives another module's messages without being indented under it, as Tap does.
+    case tap
+    /// Spreads messages over copies of the branch beneath it, as Distribute does.
+    case router
     /// Anything else. A rectangle.
     case step
+
+    /// What the role means, in a sentence, for hovering over a module.
+    public var meaning: String {
+        switch self {
+        case .source: "Makes messages itself"
+        case .inlet: "Brings messages in from outside the pipeline"
+        case .filter: "Passes on some of what it receives, unchanged"
+        case .outlet: "Sends messages out of the pipeline"
+        case .tap: "Receives another module's messages without being indented under it"
+        case .router: "Spreads messages over copies of the branch beneath it"
+        case .step: "Takes messages in and does something with them"
+        }
+    }
 }
 
 /// A pipeline as a graph, from `GET /pipelines/{name}/graph`.
@@ -385,6 +416,13 @@ public struct GraphModule: Codable, Sendable, Equatable {
     /// `["ReadNotes", "meep.files.write:~/notes/**"]`. On a source, what the pipeline must hold for it to start. Nil
     /// when it isn't gated (Meep2 phase 4).
     public var permissions: [String]?
+    /// What the messages it makes are trusted with of what was verified before them (`@trust`): empty for nothing, as
+    /// for a verb that brings in text from outside, such as Listen, whose line doesn't say otherwise; a list for only
+    /// those permissions; nil when it doesn't narrow anything.
+    public var trust: [String]?
+    /// A short form of what its parameters mean, for its tile, such as `07:00 Mon–Fri` for an Interval's schedule. Nil
+    /// for most.
+    public var summary: String?
 
     /// Whether it's gated, so a message must hold permissions to reach it.
     public var isGated: Bool { !(permissions ?? []).isEmpty }
@@ -396,8 +434,11 @@ public struct GraphModule: Codable, Sendable, Equatable {
         key: String, number: Int, module: String, verb: String, role: VerbRole, inflections: [String] = [],
         parameters: [GraphParameter] = [], modifiers: [GraphModifier] = [], span: GraphSpan, name: String? = nil,
         plugin: String? = nil, under: String? = nil, feeder: Bool = false, copyOf: String? = nil,
-        templates: [GraphTemplateUse]? = nil, include: GraphInclude? = nil, permissions: [String]? = nil
+        templates: [GraphTemplateUse]? = nil, include: GraphInclude? = nil, permissions: [String]? = nil,
+        trust: [String]? = nil, summary: String? = nil
     ) {
+        self.trust = trust
+        self.summary = summary
         self.key = key
         self.number = number
         self.module = module
@@ -432,6 +473,18 @@ public struct GraphParameter: Codable, Sendable, Equatable {
         self.text = text
         self.span = span
         self.value = value
+    }
+
+    /// It as Meeplang writes it: `"orders.db"`, `into Orders` or `count=3`.
+    public var written: String { name.map { Self.written($0, text) } ?? text }
+
+    /// Parameters written as a word and a value, without `=`: `Batch by msg.Id`, `Insert into Orders`,
+    /// `Delete from Orders where "Total = 0"`.
+    public static let keywords: Set<String> = ["by", "into", "from", "where", "per"]
+
+    /// A named parameter as Meeplang writes it on a module's line.
+    public static func written(_ name: String, _ value: String) -> String {
+        keywords.contains(name) ? "\(name) \(value)" : "\(name)=\(value)"
     }
 }
 

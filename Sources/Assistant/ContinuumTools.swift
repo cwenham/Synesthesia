@@ -293,6 +293,8 @@ public enum ContinuumTools {
             "emits": .array(verb.emits.map { emitted in .string(emitted.when.map { "\(emitted.type), when \($0) is true" } ?? emitted.type) }),
         ]
         if let description = verb.description { entry["description"] = .string(description) }
+        if let needs = verb.permissionNote { entry["permissions"] = .string(needs) }
+        if let trust = verb.trustNote { entry["trust"] = .string(trust) }
         if let file = verb.source?.file { entry["source"] = .string(verb.source?.line.map { "\(file):\($0)" } ?? file) }
         return .object(entry)
     }
@@ -528,14 +530,17 @@ public enum ContinuumTools {
                 "module": .string(pipeline!.address.module(module.key).description),
                 "messages": .array(messages.map(describe)),
                 "leftOut": .number(Double(max(dropped, 0))),
-                "note": .string(messages.isEmpty ? "No messages in \(Int(seconds)) seconds\(condition == nil ? "" : " that met the condition")." : "Newest last. These are real message contents."),
+                "note": .string(messages.isEmpty ? "No messages in \(Int(seconds)) seconds\(condition == nil ? "" : " that met the condition")."
+                    : "Newest last. These are real message contents."
+                        + (pipeline!.graph?.carriesOthersMessages(outOf: module.key) == true
+                            ? " Some may have come here whole from another pipeline or a recording, so emittedBy and fam can name that one's modules rather than this one's." : "")),
             ])
         }
     }
 
     static func describe(_ message: TappedMessage) -> JSONValue {
         var entry: [String: JSONValue] = [
-            "type": .string(message.type), "id": .string(message.id),
+            "type": .string(message.typeName), "id": .string(message.id),
             "created": .string(Self.preciseTime.string(from: message.created)),
         ]
         if let from = message.emittedBy { entry["emittedBy"] = .string(from) }
@@ -657,7 +662,11 @@ public enum ContinuumTools {
             "state": .string(pipeline.state.rawValue), "file": .string(pipeline.path),
             "countsAreCurrent": .bool(current),
         ]
-        if !current { result["note"] = "The host can't be reached or the pipeline isn't running, so these counts are as last seen, and there are no rates." }
+        if host.isReachable, pipeline.state == .standby {
+            result["note"] = "On standby: another member of its Raft group runs it, so nothing is started here and its counts stay at 0. It isn't a fault; the reason says whom it follows."
+        } else if !current {
+            result["note"] = "The host can't be reached or the pipeline isn't running, so these counts are as last seen, and there are no rates."
+        }
         if let started = pipeline.started { result["started"] = .string(started.formatted(.iso8601)) }
         if let ended = pipeline.ended { result["ended"] = .string(ended.formatted(.iso8601)) }
         if let reason = pipeline.reason { result["reason"] = .string(reason) }
@@ -677,9 +686,18 @@ public enum ContinuumTools {
                 // What a message must hold to reach it; what it refuses is counted as denied, each a PermissionDenied it emits.
                 entry["needs"] = .array(needs.map { .string($0) })
             }
+            // What the messages it makes are trusted with; none for text from outside, which can't pass a gate unverified.
+            if let trust = module.trust { entry["trustedWith"] = trust.isEmpty ? "nothing: text from outside" : .array(trust.map { .string($0) }) }
+            for listen in host.listens where listen.pipeline == pipeline.name && listen.module == module.key {
+                entry["listeningAt"] = .string(listen.address)
+                if let serves = listen.protocol { entry["serves"] = .string(serves) }
+                if let token = listen.token { entry["openedBySecretNamed"] = .string(token) }
+            }
             if module.inflections != [module.verb], !module.inflections.isEmpty { entry["inflections"] = .array(module.inflections.map { .string($0) }) }
             if let written {
-                if !written.parameters.isEmpty { entry["parameters"] = .array(written.parameters.map { .string($0.text) }) }
+                if !written.parameters.isEmpty { entry["parameters"] = .array(written.parameters.map { .string($0.written) }) }
+                if let summary = written.summary { entry["means"] = .string(summary) }
+                if let original = written.copyOf { entry["copyOf"] = .string(original) }
                 if !written.modifiers.isEmpty { entry["modifiers"] = .array(written.modifiers.map { .string("@" + $0.name) }) }
                 entry["line"] = .number(written.span.startLine)
                 if written.span.file != pipeline.path { entry["file"] = .string(written.span.file) }
@@ -1089,9 +1107,13 @@ public enum ContinuumTools {
             throw ToolError("\(host.title) has no pipeline called \(name). It has \(host.pipelines.map(\.name).joined(separator: ", ")).")
         }
         guard let moduleName = address.module else { return (host, pipeline, nil) }
+        // Names aren't unique: the copies Distribute makes of a named module share its name.
+        let named = pipeline.modules.filter { $0.name == moduleName || $0.label == moduleName }
+        if pipeline.module(moduleName) == nil, named.count > 1 {
+            throw ToolError("\(pipeline.address) has more than one module called \(moduleName): say which by key, one of \(named.map(\.key).joined(separator: ", ")).")
+        }
         let module = pipeline.module(moduleName)
-            ?? pipeline.modules.first { $0.name == moduleName }
-            ?? pipeline.modules.first { $0.label == moduleName }
+            ?? named.first
             ?? Int(moduleName.trimmingCharacters(in: CharacterSet(charactersIn: "#"))).flatMap { number in pipeline.modules.first { $0.number == number } }
         guard let module else {
             throw ToolError("\(pipeline.address) has no module called \(moduleName). Its modules are \(pipeline.modules.map { "\($0.key) (\($0.label))" }.joined(separator: ", ")).")

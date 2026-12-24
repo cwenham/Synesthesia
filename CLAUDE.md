@@ -2,7 +2,7 @@
 
 A Swift app (Mac first, then iPad and iPhone) that edits and visualises Meep2 pipelines, from a module's C# up to the hosts of a whole network. Meep2 is in `~/Projects/Meep2`.
 
-The design is in [docs/Design/architecture-round-1.md](docs/Design/architecture-round-1.md), with the user's answers to its questions. Step reports follow it in `docs/Design/step-N.md`. What Synesthesia needs from Meep2 is in [docs/Design/meep2-prompts.md](docs/Design/meep2-prompts.md). How it follows Meep2's permissions and credentials is in [docs/Design/meep2-security.md](docs/Design/meep2-security.md).
+The design is in [docs/Design/architecture-round-1.md](docs/Design/architecture-round-1.md), with the user's answers to its questions. Step reports follow it in `docs/Design/step-N.md`. What Synesthesia needs from Meep2 is in [docs/Design/meep2-prompts.md](docs/Design/meep2-prompts.md). How it follows Meep2's permissions and credentials is in [docs/Design/meep2-security.md](docs/Design/meep2-security.md), and what it has taken up of Meep2's work up to December, with what's left, in [docs/Design/meep2-december.md](docs/Design/meep2-december.md).
 
 ## Commands
 
@@ -28,6 +28,7 @@ The design is in [docs/Design/architecture-round-1.md](docs/Design/architecture-
 - **Never re-implement Meep** (design, rule 2): text questions go to `meep lsp`, and what runs to the daemon. If Synesthesia needs something Meep2 doesn't give, add it to `meep2-prompts.md` for a Meep2 session rather than working it out here.
 - **Credentials are the person's:** Synesthesia signs with a key file, ssh-agent or a Secure Enclave key it made (`keys/` beside the hosts file), and never asks for or keeps a passphrase or private key material elsewhere. Client certificates for TLS come from the person's Keychain. Tests make their own keys and authorities, and never touch `~/.meep` or a keychain.
 - **Hosts look alike:** everything above `MeepClient` talks to a host through `HostLink`, whether it's the local daemon, a remote one or a `SimulatedHost`. A remote one is reached through a `Tunnel` (Transport), and `SimulatedHost` keeps up with every `HostLink` feature, subscriptions included, so tests don't need a daemon.
+- **A module's name isn't a key:** copies that `Distribute` makes share one, and messages from `meep://` or `Replay` name another pipeline's modules. Find a message's maker with `PipelineGraph.maker(called:ofMessagesFrom:)`, and ask for a key when a name fits several.
 - **Detail follows the camera** (design, section 4): the canvas is one `ContinuumStage`, which says what each pipeline is shown as (`MeepPipeline.shownAs`); `HostSession` asks each host, through one subscription, for that and no more, within the host's byte budget.
 - **Threads:** the model (`Continuum`, `MeepHost`, `MeepPipeline`, `MeepModule`) is `@Observable` on the main actor; connections are actors and hand over what they hear.
 - **Tests never need a daemon** except `LiveDaemonTests`. Use `SimulatedHost`, or the daemon's captured replies in `Tests/MeepClientTests/Fixtures`.

@@ -225,7 +225,7 @@ struct PipelineRow: View {
         HStack(spacing: 6) {
             Image(systemName: pipeline.state.symbol)
                 .foregroundStyle(current ? pipeline.state.tint : .secondary)
-                .help(current ? pipeline.state.rawValue : "\(pipeline.state.rawValue) when last seen")
+                .help(current ? pipeline.stateHelp : "\(pipeline.state.rawValue) when last seen")
             Text(pipeline.name)
                 .foregroundStyle(current ? .primary : .secondary)
             Spacer()
@@ -565,6 +565,7 @@ struct PipelineHeader: View {
             }
             HStack(spacing: 16) {
                 Label(pipeline.state.rawValue, systemImage: pipeline.state.symbol).foregroundStyle(pipeline.state.tint)
+                    .help(pipeline.stateHelp)
                 if let started = pipeline.started {
                     Text("Started \(started.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary)
                 }
@@ -656,6 +657,7 @@ struct HostPipelinesTable: View {
             TableColumn("State") { pipeline in
                 Label(pipeline.state.rawValue, systemImage: pipeline.state.symbol)
                     .foregroundStyle(host.isReachable ? pipeline.state.tint : .secondary)
+                    .help(pipeline.stateHelp)
             }
             TableColumn("In/s") { pipeline in Rate(value: host.isReachable ? pipeline.intake : nil) }
                 .width(min: 50, ideal: 64)
@@ -747,7 +749,7 @@ struct ModuleTable: View {
                     Image(systemName: module.role.symbol)
                         .frame(width: 16)
                         .foregroundStyle(.tint)
-                        .help(module.role?.rawValue ?? "role not known yet")
+                        .help(module.role.map { "\($0.rawValue.capitalized): \($0.meaning.lowercased())" } ?? "role not known yet")
                     Text(module.label)
                     if let needs = module.permissions, !needs.isEmpty {
                         Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
@@ -865,6 +867,17 @@ extension MeepHost {
     var isAdded: Bool { kind != .simulated }
 }
 
+extension MeepPipeline {
+    /// Its state in a sentence, with what the daemon says of it. A reason isn't always a problem: a merged pipeline's says
+    /// whom it merges with, and one on standby whom it follows.
+    var stateHelp: String {
+        let meaning = state == .standby
+            ? "On standby: another member of its group runs it, and this host is ready to take over. Its counts stay at 0 here."
+            : state.rawValue.capitalized
+        return [meaning, reason].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
 extension PipelineState {
     var symbol: String {
         switch self {
@@ -875,6 +888,7 @@ extension PipelineState {
         case .finished: "checkmark.circle"
         case .failed: "exclamationmark.triangle.fill"
         case .stopped: "stop.circle.fill"
+        case .standby: "moon.circle"
         case .unknown: "questionmark.circle"
         }
     }
@@ -897,6 +911,8 @@ extension Optional where Wrapped == VerbRole {
         case .inlet: "arrowtriangle.left"
         case .filter: "arrowtriangle.down"
         case .outlet: "arrowtriangle.right"
+        case .tap: "arrow.turn.down.right"
+        case .router: "arrow.triangle.branch"
         case .step: "rectangle"
         case nil: "square.dashed"
         }

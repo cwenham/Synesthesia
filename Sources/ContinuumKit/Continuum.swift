@@ -482,6 +482,8 @@ public final class MeepModule: Identifiable {
     /// What a message needs to reach it, from its graph: its `@permission`s, then what its verb requires. Nil when
     /// it isn't gated.
     public internal(set) var permissions: [String]?
+    /// What the messages it makes are trusted with, from its graph: empty for nothing, nil when it narrows nothing.
+    public internal(set) var trust: [String]?
     public internal(set) var counts = ModuleStats.zero
     public internal(set) var rates = RateSet()
     /// Microseconds spent handling messages since the pipeline started.
@@ -615,6 +617,7 @@ public final class MeepModule: Identifiable {
         inflections = graph.inflections
         plugin = graph.plugin
         permissions = graph.permissions
+        trust = graph.trust
     }
 }
 

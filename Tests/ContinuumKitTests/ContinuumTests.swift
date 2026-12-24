@@ -68,6 +68,38 @@ struct HostSessionTests {
         try await waitUntil { ticker.links[0].carried > before }
     }
 
+    @Test func aPipelineOnStandbyIsThereWithItsGraphAndNoCounts() async throws {
+        var standby = try #require(PipelineSpec.demo.first { $0.name == "orders" })
+        standby.state = .standby
+        standby.reason = "following strawberry.local, at frame 1204 of term 3"
+        let ticker = try #require(PipelineSpec.demo.first { $0.name == "ticker" })
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), pipelines: [standby, ticker])
+        let continuum = Continuum()
+        let host = continuum.add(host: "sim", kind: .simulated)
+        let session = HostSession(host: host, settings: .init(leastDetail: .modules, replanEvery: .milliseconds(50), rateScale: 0.1)) { link }
+        session.start()
+        defer { session.stop() }
+
+        try await waitUntil { host.states == ["standby": 1, "running": 1] && host.pipeline("ticker")?.throughput ?? 0 > 0 && host.pipeline("orders")?.graph != nil }
+        let orders = try #require(host.pipeline("orders"))
+        #expect(orders.state == .standby)
+        #expect(orders.reason == "following strawberry.local, at frame 1204 of term 3")
+        #expect(orders.modules.count == 6, "its graph is known")
+        #expect(orders.modules.allSatisfy { $0.counts == .zero })
+        #expect(orders.throughput == 0 && orders.errorRate == 0)
+        #expect(!host.listens.contains { $0.pipeline == "orders" }, "nothing of it is started here")
+        #expect(orders.module("m1")?.trust == [], "a Listen brings in text from outside")
+
+        // It takes over: the state it left has gone from the host's.
+        var running = standby
+        running.state = .running
+        running.reason = nil
+        await link.reload("orders", as: running)
+        try await waitUntil { host.states == ["running": 2] && orders.state == .running && orders.throughput > 0 }
+        #expect(orders.reason == nil)
+        #expect(host.listens.contains { $0.pipeline == "orders" })
+    }
+
     @Test func aHostThatGoesAwayShowsNoRates() async throws {
         let continuum = Continuum()
         let host = continuum.add(host: "sim", kind: .simulated)
