@@ -177,8 +177,9 @@ struct CodeHeader: View {
             // Outside a scroll view, so held to a few lines, whole on hover: text held to its full height here would make
             // the window's content taller than the window at the widths SwiftUI tries (step 9).
             if let note = code.note {
-                Label(note, systemImage: "desktopcomputer.trianglebadge.exclamationmark")
-                    .font(.caption).foregroundStyle(.orange).lineLimit(3).help(note)
+                Label(note.text, systemImage: note.mayDiffer ? "desktopcomputer.trianglebadge.exclamationmark" : "desktopcomputer")
+                    .font(.caption).foregroundStyle(note.mayDiffer ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .lineLimit(3).help(note.text)
             }
             if let shown, shown.outcome?.file != nil { TimesLine(code: code, shown: shown) }
             if let openProblem {

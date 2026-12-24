@@ -251,8 +251,10 @@ public enum ContinuumTools {
         ) { arguments in
             guard let language = viewer.language else { throw ToolError("This app has no language server to ask.") }
             var uri: String?
+            var host: MeepHost?
             if arguments["address"] != nil {
-                let (_, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
+                let (found, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
+                host = found
                 uri = viewer.document(for: pipeline!)?.uri ?? MeepLanguageServer.uri(forPath: pipeline!.path)
             }
             let verbs: [VerbEntry]
@@ -276,7 +278,11 @@ public enum ContinuumTools {
             guard !matches.isEmpty else {
                 throw ToolError("There's no verb called \(asked). There are: \(Set(verbs.map(\.verb)).sorted().joined(separator: ", ")).")
             }
-            return .json(.array(matches.map(describe)))
+            let answer = ToolResult.json(.array(matches.map(describe)))
+            // The catalogue is this Mac's, so say so when the pipeline's host runs another build.
+            let here = await language.learnVersion(), there = host?.info?.build
+            guard let host, let here, let there, MeepVersion.compare(there, here) == .different else { return answer }
+            return ToolResult(answer.content + [.text("This is from this Mac's Meep, \(here). \(host.title) runs \(there), where these may differ.")])
         }
     }
 

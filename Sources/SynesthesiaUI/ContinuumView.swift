@@ -732,6 +732,11 @@ struct HostsTable: View {
                 Text(host.place(in: group) ?? "—").foregroundStyle(.secondary).help(group?.memberLines ?? "It isn't in a group of daemons")
             }
             .width(min: 60, ideal: 120)
+            TableColumn("Meep") { host in
+                Text(host.info?.build?.description ?? "—").monospacedDigit().foregroundStyle(.secondary)
+                    .help("The version of Meep it runs. Hosts with different versions run different builds.")
+            }
+            .width(min: 50, ideal: 60)
             TableColumn("Pipelines") { host in Text("\(host.pipelines.count)").monospacedDigit() }
                 .width(min: 50, ideal: 64)
             TableColumn("In/s") { host in Rate(value: host.isReachable ? host.intake : nil) }

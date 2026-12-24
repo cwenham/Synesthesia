@@ -198,6 +198,9 @@ final class AppModel: HostManaging {
             let process = try LanguageServerProcess(executable: meep)
             box.replace(with: process)
             return try await MeepLanguageServer.start(over: process.stream)
+        } version: {
+            guard let meep = box.executable else { return nil }
+            return await LanguageServerProcess.version(of: meep)
         }
         workspace = Workspace(continuum: continuum, language: language)
         let viewer = AppViewer(workspace: workspace)
@@ -397,6 +400,9 @@ final class AppModel: HostManaging {
 final class ProcessBox: @unchecked Sendable {
     private let lock = NSLock()
     private var process: LanguageServerProcess?
+
+    /// The `meep` it was started from.
+    var executable: String? { lock.withLock { process?.executable } }
 
     func replace(with new: LanguageServerProcess?) {
         let old = lock.withLock {

@@ -20,6 +20,10 @@ From 24 December 2026, after the State and Machines tabs.
 
 From 24 December 2026, after groups were first drawn on the canvas.
 
+- **Say when a group's members run different versions of Meep.** On the group's cards, and beside the crown in the hosts list.
+  - **Why:** after an update it's easy to miss one, and a pipeline that moves to it could behave differently.
+  - **Needs:** only the versions already read, though members that aren't followed don't give theirs.
+
 - **Hand leadership over from the canvas.** A leader's context menu, or a drag of its crown to another voter, would do what `meep raft lead` does.
   - **Why:** moving leadership before restarting a machine is a routine job, and the canvas already shows which copies are ready to take over.
   - **Needs:** `meep.daemon.control` on the host, a confirmation in the app that says which pipelines will move and whether the new leader has all their state, and a `HostLink` call that `SimulatedHost` and `SimulatedGroup` answer too.

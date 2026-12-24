@@ -1,5 +1,4 @@
 import CodeEditing
-import ContinuumKit
 import Foundation
 import LanguageClient
 import MeepClient
@@ -7,6 +6,7 @@ import Simulation
 import SwiftUI
 import Testing
 import TestSupport
+@testable import ContinuumKit
 @testable import SynesthesiaUI
 
 /// `meep/verbs` and `Fetch.cs` as CodeEditingTests captured them, read from there.
@@ -77,6 +77,28 @@ struct CodePaneTests {
     @Test func theHeaderSaysWhatShowsAndWhereItCameFrom() async throws {
         let level = await loaded(prices)
         #expect(level.shownCode?.originText == "GitHub at 810c2fc, from its SourceLink")
+        try drawHeader(of: level, as: "code-header")
+    }
+
+    @Test func theHeaderSaysWhenTheHostRunsAnotherBuild() async throws {
+        let continuum = Continuum()
+        let host = continuum.add(host: "lab", title: "Lab", kind: .simulated)
+        var subject = prices
+        subject.pipeline = MeepAddress(host: "lab", pipeline: "orders")
+        subject.hostTitle = "Lab"
+        subject.isHere = false
+        for (version, name) in [("2.0.52", "code-header-other-build"), ("2.0.60", "code-header-same-build")] {
+            host.info = try await SimulatedHost(name: "lab", latency: .zero, version: version).info()
+            let level = CodeLevel(subject: subject, continuum: continuum)
+            level.build = MeepVersion("2.0.60")
+            await level.load(catalogue: Captured.verbs, library: SourceLibrary(cache: nil, fetcher: OneFile(data: Captured.fetch)))
+            #expect(level.note?.mayDiffer == (version != "2.0.60"))
+            try drawHeader(of: level, as: name)
+        }
+    }
+
+    /// Draws the header, saving it as `name` when asked.
+    private func drawHeader(of level: CodeLevel, as name: String) throws {
         let editors = CodeEditors(installed: { [ExternalEditor(id: "com.jetbrains.rider", name: "Rider")] }, open: { _, _, _ in nil }, browse: { _ in })
         let view = CodeHeader(code: level)
             .environment(\.codeEditors, editors)
@@ -88,7 +110,7 @@ struct CodePaneTests {
         let image = try #require(renderer.cgImage)
         #expect(image.height > 100)
         if let folder = ProcessInfo.processInfo.environment["SYNESTHESIA_SNAPSHOTS"] {
-            let url = URL(fileURLWithPath: folder).appendingPathComponent("code-header.png") as CFURL
+            let url = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png") as CFURL
             if let destination = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) {
                 CGImageDestinationAddImage(destination, image, nil)
                 CGImageDestinationFinalize(destination)

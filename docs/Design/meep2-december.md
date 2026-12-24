@@ -1,6 +1,6 @@
 # Following Meep2 from phase 7 to December
 
-Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. What's left is at the end, in the order I'd do it.
+Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. The fifth is versions, on `claude/meep-builds`, which starts from the fourth. What's left is at the end, in the order I'd do it.
 
 ## The first round
 
@@ -85,6 +85,21 @@ The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code exte
 - **It only reads.** Forgetting state or moving a machine by hand (`meep.state.write`) is left to `meep`.
 - **The simulated host** can keep state and machines (`PipelineSpec.lamps`), or refuse to say.
 
+## The fifth round: which build a host runs
+
+The C# beside the canvas is always this Mac's copy. Now that `version` differs between builds, Synesthesia compares the host's with this Mac's and says what that means:
+
+- **Different:** "Lab runs Meep 2.0.52, and this is the C# of this Mac's 2.0.60, so what Lab runs may be different."
+- **The same:** it's most likely what the host runs. Not certainly, since builds from two branches can share a number.
+- **A daemon on this Mac** that differs from this Mac's `meep` is noted too. It's usually one that hasn't been restarted since an update.
+- **A verb this Mac's Meep doesn't know:** if the builds differ, the pane says that may be why.
+- **Not comparable:** `1.0.0`, which every build before the numbering gave, against itself, and `2.0.0`, which a build made without git gives, against another `2.0.N`. The old note stays. For a plugin's module Meep's version says nothing, so the note is about the plugin.
+
+This Mac's version is from `meep --version`, run once each time `meep lsp` starts, since `meep lsp` doesn't give one. It will be taken from `serverInfo` if Meep2 adds it (prompt 9).
+
+- **The mesh's table** has a Meep column with each host's version.
+- **Claude's tools:** `read_inflection_source` and `describe_view` give both versions and the note. `describe_verbs` says so when the pipeline's host runs another build.
+
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
@@ -95,6 +110,7 @@ The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code exte
 - **A real group:** `LiveGroupTests` followed three daemons on this Mac, with a pipeline on standby and one merged. After `meep raft lead` moved leadership, every host agreed within 2 s of the first saying so. After the leader was killed and the others chose another, within 5 s.
 - **A real `meep://` flow** between two daemons built at c4f5fe8 passes `LiveFlowTests` and `LiveFlowEvidenceTests`: one flow, declared and observed, named at both ends.
 - **Saved state:** `SavedStateTests`, `StateViewsTests` and the tools' tests use the simulated host. `state.json`, `state-entries.json` and `machines.json` were captured from a daemon built at c4f5fe8, just after a `Batch` was taken out of its pipeline. `LiveStateTests` passed against that daemon: every container was matched with its module, and both machines were found.
+- **Versions:** `LiveBuildTests` compared a daemon built from Meep2's `main` at eaa6507 (2.0.64) with this Mac's installed `meep` (2.0.44), which differ, and with its own build, which doesn't.
 
 ## Not checked
 
@@ -102,13 +118,12 @@ The canvas now follows `docs/drawing-pipelines.md` in Meep2, as the VS Code exte
 - **The drawing with a real daemon's pipeline:** it's been drawn only from the simulated host. The Taps and types of a captured graph are tested.
 - **Groups on separate machines, or in the app:** the real group was three daemons on one Mac, followed by the tests rather than the app. Witnesses and learners are tested only in the simulated group.
 - **Saved state with a credential, or in a group:** the real daemon was reached as its own user, who may read everything. The refusal, and state that merges with a group's, are tested only with the simulated host, and no real credential has been issued with the "saved state" box ticked.
-- **The State and Machines tabs in the app:** I looked at pictures of them, but haven't clicked through them.
+- **The State and Machines tabs in the app:** I looked at pictures of them, but haven't clicked through them. The mesh table's Meep column hasn't been looked at.
 - **Which module made a message** that came by `meep://` or `Replay`: tested with graphs made in the tests.
 
 ## What's left, in order
 
-1. **Versions:** `2.0.N` now differs between builds, so the C# pane can say when another host's build isn't this Mac's.
-2. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
-3. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
+1. **The pipelines' own MCP servers** (`GET /mcp`) listed with a host's listeners.
+2. **Script lines coloured as Lua,** since `meep lsp` gives no tokens inside them.
 
 One gap is Meep2's to fill: prompt 12 in [meep2-prompts.md](meep2-prompts.md). Prompt 11 is done.

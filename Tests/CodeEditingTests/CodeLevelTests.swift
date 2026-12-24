@@ -1,4 +1,3 @@
-import ContinuumKit
 import FlowKit
 import Foundation
 import LanguageClient
@@ -6,6 +5,7 @@ import MeepClient
 import Simulation
 import Testing
 import TestSupport
+@testable import ContinuumKit
 @testable import CodeEditing
 
 /// Reads the fixtures: `Fetch.cs` from Meep2 at 810c2fc, and `meep lsp`'s answer to `meep/verbs` from the same build.
@@ -306,7 +306,50 @@ struct CodeLevelTests {
         let fetcher = FakeSourceFetcher([SourceLibraryTests.address: CodeFixtures.fetchSource])
         let level = CodeLevel(subject: fetchModule(isHere: false), continuum: Continuum())
         await level.load(catalogue: CodeFixtures.verbs, library: SourceLibrary(cache: nil, fetcher: fetcher))
-        #expect(level.note?.contains("this Mac's copy") == true)
+        #expect(level.note?.text.contains("this Mac's copy") == true && level.note?.mayDiffer == true)
+    }
+
+    /// A level on a module of a host that runs `version`, with this Mac's Meep at 2.0.60.
+    private func level(on version: String, _ subject: CodeSubject) async throws -> CodeLevel {
+        let continuum = Continuum()
+        let host = continuum.add(host: "sim", title: "Lab", kind: .simulated)
+        host.info = try await SimulatedHost(name: "sim", latency: .zero, version: version).info()
+        let level = CodeLevel(subject: subject, continuum: continuum)
+        level.build = MeepVersion("2.0.60")
+        let fetcher = FakeSourceFetcher([SourceLibraryTests.address: CodeFixtures.fetchSource])
+        await level.load(catalogue: CodeFixtures.verbs, library: SourceLibrary(cache: nil, fetcher: fetcher))
+        return level
+    }
+
+    @Test func saysWhetherItsHostRunsTheBuildTheCodeIsFrom() async throws {
+        let other = try await level(on: "2.0.52", fetchModule(isHere: false))
+        #expect(other.note?.text == "Lab runs Meep 2.0.52, and this is the C# of this Mac's 2.0.60, so what Lab runs may be different.")
+        #expect(other.note?.mayDiffer == true)
+        let same = try await level(on: "2.0.60", fetchModule(isHere: false))
+        #expect(same.note?.text.contains("runs the same version, 2.0.60") == true && same.note?.mayDiffer == false)
+        // A version that doesn't tell leaves it as it was.
+        let vague = try await level(on: "2.0.0", fetchModule(isHere: false))
+        #expect(vague.note?.text.contains("may not be exactly what Lab runs") == true)
+    }
+
+    @Test func aDaemonHereThatMissedAnUpdateIsSaidToo() async throws {
+        let stale = try await level(on: "2.0.52", fetchModule())
+        #expect(stale.note?.text.hasSuffix("If Meep has been updated since This Mac started, restarting it runs the new one.") == true)
+        #expect(try await level(on: "2.0.60", fetchModule()).note == nil)
+        #expect(try await level(on: "simulated", fetchModule()).note == nil)
+    }
+
+    @Test func aVerbThisMacDoesntKnowMayBeTheBuilds() async throws {
+        var subject = fetchModule(isHere: false)
+        subject.verb = "Juggle"
+        let unknown = try await level(on: "2.0.70", subject)
+        #expect(unknown.state == .failed(.unknownVerb(verb: "Juggle", host: "Lab")))
+        #expect(unknown.note?.text == "Lab runs Meep 2.0.70 and this Mac has 2.0.60, which may be why.")
+        // Meep's version says nothing of a plugin's.
+        let plugin = CodeLevel(subject: fetchModule(isHere: false, plugin: "Words"), continuum: Continuum())
+        await plugin.load(catalogue: CodeFixtures.verbs.map { var entry = $0; entry.plugin = "Words"; return entry },
+                          library: SourceLibrary(cache: nil, fetcher: FakeSourceFetcher([SourceLibraryTests.address: CodeFixtures.fetchSource])))
+        #expect(plugin.note?.text.contains("this Mac's copy of the plugin Words") == true)
     }
 
     @Test func triesAgainAfterAFailedFetch() async throws {
@@ -427,6 +470,40 @@ struct LiveCodeTests {
                 #expect(line.contains("class \(CSharpText.shortName(code.entry.class ?? ""))"), "\(code.name): \(line)")
             }
         }
+    }
+}
+
+/// Against a real daemon and a real `meep`, when `MEEP_TEST_SOCKET` and `MEEP_EXECUTABLE` name them: the versions each
+/// gives are read, and the note agrees with them.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["MEEP_TEST_SOCKET"] != nil && ProcessInfo.processInfo.environment["MEEP_EXECUTABLE"] != nil))
+struct LiveBuildTests {
+    @Test func theDaemonsBuildIsComparedWithThisMacs() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let (socket, meep, name) = (environment["MEEP_TEST_SOCKET"]!, environment["MEEP_EXECUTABLE"]!, environment["MEEP_TEST_PIPELINE"] ?? "busy")
+        let continuum = Continuum()
+        let host = continuum.add(host: "real", title: "Real", kind: .local(socketPath: socket))
+        let session = HostSession(host: host) { try await DaemonConnection.connect(socketPath: socket) }
+        session.start()
+        defer { session.stop() }
+        try await waitUntil { host.pipeline(name)?.graph != nil && host.pipeline(name)?.modules.isEmpty == false }
+        let pipeline = try #require(host.pipeline(name))
+        let service = LanguageService {
+            try await MeepLanguageServer.start(over: LanguageServerProcess(executable: meep).stream)
+        } version: {
+            await LanguageServerProcess.version(of: meep)
+        }
+        var subject = try #require(CodeSubject.module(pipeline.modules[0].key, in: pipeline, host: host, document: nil))
+        subject.isHere = false
+        let level = CodeLevel(subject: subject, continuum: continuum)
+        // Read from this Mac when Meep was built here; GitHub isn't asked in the tests.
+        await level.load(using: service, uri: nil, library: SourceLibrary(cache: nil, fetcher: FakeSourceFetcher()))
+        let (there, here) = (try #require(level.hostBuild), try #require(level.build))
+        print("The daemon runs \(there), and \(meep) is \(here): \(level.note?.text ?? "nothing to say")")
+        if level.shownCode?.text != nil {
+            #expect(level.note?.mayDiffer == (MeepVersion.compare(there, here) != .same))
+        }
+        await service.stop()
     }
 }
 

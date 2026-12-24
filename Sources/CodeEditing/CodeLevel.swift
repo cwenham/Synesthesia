@@ -24,6 +24,8 @@ public final class CodeLevel {
     public private(set) var state: State = .loading
     /// What the view has on screen, from 0, for tools to describe.
     public var visibleLines: ClosedRange<Int>?
+    /// The version of this Mac's Meep, whose catalogue and C# these are, once known.
+    public var build: MeepVersion?
     /// A number that's new each time the view should bring the shown inflection's declaration into view.
     public private(set) var revealRequest = 0
 
@@ -81,7 +83,10 @@ public final class CodeLevel {
             }
             catalogue = plain
         }
+        // Beside reading the C#, so it shows no later for it.
+        let learning = Task { build = await service.learnVersion() }
         await load(catalogue: catalogue, library: library)
+        await learning.value
     }
 
     /// Reads each inflection's C#, from a catalogue already in hand.
@@ -150,11 +155,43 @@ public final class CodeLevel {
 
     // MARK: What it says
 
-    /// A note on where the C# shown comes from, when it may not be what the module runs: a module on another host is
-    /// shown this Mac's copy.
-    public var note: String? {
-        guard !subject.isHere, inflections.contains(where: { $0.text != nil }) else { return nil }
-        return "\(subject.hostTitle) is another machine, whose files aren't here. This is this Mac's copy of Meep's source, which may not be exactly what \(subject.hostTitle) runs."
+    /// How the C# shown compares with what the module runs.
+    public struct Note: Sendable, Equatable {
+        public var text: String
+        /// Whether what the module runs may be different.
+        public var mayDiffer: Bool
+    }
+
+    /// The version of Meep the module's host runs, as its daemon says.
+    public var hostBuild: MeepVersion? {
+        subject.pipeline.flatMap { continuum.host($0.host)?.info?.build }
+    }
+
+    /// A note on how the C# shown compares with what the module runs, since it's always this Mac's copy: from the
+    /// version its host runs and this Mac's. Nil when there's nothing to say.
+    public var note: Note? {
+        let host = subject.hostTitle
+        let builds = MeepVersion.compare(hostBuild, build)
+        guard inflections.contains(where: { $0.text != nil }) else {
+            // A verb this Mac's Meep doesn't know may only be newer, or older, than it.
+            guard case .failed(.unknownVerb) = state, builds == .different, let hostBuild, let build else { return nil }
+            return Note(text: "\(host) runs Meep \(hostBuild) and this Mac has \(build), which may be why.", mayDiffer: true)
+        }
+        if let plugin = subject.plugin {
+            guard !subject.isHere else { return nil }
+            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of the plugin \(plugin), which may not be exactly what \(host) runs.", mayDiffer: true)
+        }
+        switch builds {
+        case .different:
+            let restart = subject.isHere ? " If Meep has been updated since \(host) started, restarting it runs the new one." : ""
+            return Note(text: "\(host) runs Meep \(hostBuild!), and this is the C# of this Mac's \(build!), so what \(host) runs may be different.\(restart)", mayDiffer: true)
+        case .same where !subject.isHere:
+            return Note(text: "This is this Mac's copy. \(host) runs the same version, \(build!), so it's most likely what it runs.", mayDiffer: false)
+        case .unknown where !subject.isHere:
+            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of Meep's source, which may not be exactly what \(host) runs.", mayDiffer: true)
+        case .same, .unknown:
+            return nil
+        }
     }
 
     /// The modules that run an inflection, wherever they are, with their handling times.

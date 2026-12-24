@@ -6,6 +6,8 @@ import Foundation
 /// What the daemon says about itself, and what the asking client may do.
 public struct DaemonInfo: Codable, Sendable, Equatable {
     public var version: String
+    /// Which build of Meep it is, if its version says.
+    public var build: MeepVersion? { MeepVersion(version) }
     public var processId: Int
     public var socket: String
     /// The `meep.daemon.*` permissions the client holds: `meep.daemon.observe`, `.inject` and `.control`, or fewer

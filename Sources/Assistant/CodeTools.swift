@@ -50,7 +50,7 @@ extension ContinuumTools {
                 result["moduleRunsIt"] = .bool(chosen.runsHere)
                 if !chosen.runsHere { result["moduleRuns"] = .array(level.subject.resolved.map { .string($0) }) }
             }
-            if let note = level.note { result["note"] = .string(note) }
+            result.merge(describeBuilds(of: level)) { _, new in new }
             let others = level.inflections.filter { $0 !== chosen }
             if !others.isEmpty { result["otherInflections"] = .array(others.map { describe($0, in: level, briefly: true) }) }
             var content: [ToolResult.Content] = [.text(JSONValue.object(result).text(pretty: true))]
@@ -86,7 +86,9 @@ extension ContinuumTools {
         if let named = arguments["verb"]?.string.flatMap(inflection(in:)) { subject.inflection = named }
         let level = CodeLevel(subject: subject, continuum: viewer.continuum)
         await level.load(using: language, uri: uri, library: viewer.sources ?? SourceLibrary())
-        if case .failed(let problem) = level.state { throw ToolError(problem.message) }
+        if case .failed(let problem) = level.state {
+            throw ToolError([problem.message, level.note?.text].compactMap { $0 }.joined(separator: " "))
+        }
         await level.loaded()
         return level
     }
@@ -211,8 +213,17 @@ extension ContinuumTools {
             entry["shown"] = .object(shownEntry)
         }
         entry["inflections"] = .array(level.inflections.map { .string($0.runsHere && level.subject.key != nil ? "\($0.name) (the module's)" : $0.name) })
-        if let note = level.note { entry["note"] = .string(note) }
+        entry.merge(describeBuilds(of: level)) { _, new in new }
         return .object(entry)
+    }
+
+    /// Which Meep the C# is from and which the module's host runs, as far as they're known, and what that means.
+    static func describeBuilds(of level: CodeLevel) -> [String: JSONValue] {
+        var entry: [String: JSONValue] = [:]
+        if let build = level.build { entry["meepOnThisMac"] = .string(build.description) }
+        if let build = level.hostBuild { entry["meepOnItsHost"] = .string(build.description) }
+        if let note = level.note { entry["note"] = .string(note.text) }
+        return entry
     }
 }
 

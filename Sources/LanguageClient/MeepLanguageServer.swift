@@ -11,6 +11,8 @@ public actor MeepLanguageServer {
     public let connection: LanguageServerConnection
     /// What the server said it can do when it started.
     public private(set) var capabilities = ServerCapabilities()
+    /// The version of Meep it's part of, if it said when it started. Meep2 gives only its name so far (prompt 9).
+    public private(set) var version: MeepVersion?
     /// Each document's last semantic tokens, for asking only for what changed.
     private var tokens: [String: SemanticTokens] = [:]
 
@@ -49,6 +51,7 @@ public actor MeepLanguageServer {
         guard let result = try await connection.request("initialize", parameters, as: InitializeResult.self) else {
             throw LanguageServerError.unreadable("The language server's answer to initialize was empty.")
         }
+        version = result.serverInfo?.version.flatMap { MeepVersion($0) }
         let given = result.capabilities
         capabilities = ServerCapabilities(
             legend: given.semanticTokensProvider?.legend,
@@ -219,6 +222,11 @@ struct InitializeParams: Encodable, Sendable {
 
 struct InitializeResult: Decodable, Sendable {
     var capabilities: Capabilities
+    var serverInfo: ServerInfo?
+
+    struct ServerInfo: Decodable, Sendable {
+        var version: String?
+    }
 
     struct Capabilities: Decodable, Sendable {
         var semanticTokensProvider: TokensProvider?

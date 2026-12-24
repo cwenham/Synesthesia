@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import MeepClient
 import Transport
 
 /// `meep lsp` as a program on this Mac: finding `meep`, starting it, and stopping it. (The iPad will reach a
@@ -32,6 +33,27 @@ public final class LanguageServerProcess: @unchecked Sendable {
     public func terminate() {
         stream.close()
         if process.isRunning { process.terminate() }
+    }
+
+    /// The version of the `meep` at `executable`, from `meep --version`. Nil if it doesn't say within `limit`.
+    public static func version(of executable: String, within limit: Duration = .seconds(10)) async -> MeepVersion? {
+        await Task.detached { () -> MeepVersion? in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = ["--version"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            do { try process.run() } catch { return nil }
+            let deadline = ContinuousClock.now + limit
+            while process.isRunning, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+            guard !process.isRunning else {
+                process.terminate()
+                return nil
+            }
+            return MeepVersion(printed: String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }.value
     }
 
     /// Where `meep` is: `$MEEP_EXECUTABLE`, then `$PATH`, then the login shell's `PATH` (which an app started from the

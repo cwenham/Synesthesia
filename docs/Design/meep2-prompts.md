@@ -40,7 +40,7 @@ Compared with section 10 of [architecture-round-1.md](architecture-round-1.md):
 - **7,** in Meep2 a5de139, on `main`, with the answers to Q212–221 (report: `docs/Design/Chat/flows.md` there). Synesthesia's step 8 uses it. Sampled traces for tracers (Q219) wait for a prompt of their own, after step 8.
 
 - **8, in part:** mutual TLS came with phase 7. `meep lsp` over the daemon's `/ws` isn't built.
-- **9, in part:** `version` is now `2.0.N`, which differs between builds, though without the commit. `GET /verbs` isn't built.
+- **9, in part:** `version` is now `2.0.N`, which differs between builds, though without the commit. Synesthesia compares it with this Mac's and says when they differ. `GET /verbs` isn't built. What's still wanted is at the end of prompt 9.
 
 **Not needed yet:** 6. Step 7 didn't need `meep run` to join a daemon, so it waits until it's wanted.
 
@@ -228,6 +228,13 @@ Written 21 November 2026 while building Synesthesia's step 10, against Meep2's `
 > A plugin's C# without SourceLink stays out of reach on another host; say whether serving its source text from the daemon would be worth it, and with which capability, since source can be private. Don't build that.
 >
 > If design questions come up, ask them in the numbered style of the design rounds, continuing from 230. Write a report in `docs/Design/Chat/`. Don't commit; I'll review first.
+
+**Refreshed 24 December 2026,** now that `version` is `2.0.N`. The rest can be asked for as one small piece, with `GET /verbs` after it:
+
+> Synesthesia now compares a daemon's `version` with this Mac's and says when the C# it shows may not be what the host runs. Two small things would let it show the right C# instead of a warning:
+>
+> - **The commit:** give the commit the daemon was built from in `GET /` and in `hello`'s `host`, beside `version`. A SourceLink address already pins this Mac's commit, so Synesthesia can ask for the same file at the host's. Builds from two branches can also share a `2.0.N`, and the commit tells them apart. Leave it out of a build made without git, and say if the tree had changes that weren't committed.
+> - **`meep lsp`'s version:** `serverInfo` in the answer to `initialize` has only `name`. Add `version`, as the Language Server Protocol has it, and the commit. Synesthesia runs `meep --version` for now, which an iPad couldn't.
 
 ## 10. What a daemon's TLS listener is, for setting it up through SSH
 

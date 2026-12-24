@@ -44,13 +44,13 @@ actor VerbsOnlyLanguageServer {
         self.verbs = verbs
     }
 
-    @MainActor static func service() -> LanguageService {
-        LanguageService {
+    @MainActor static func service(version: String? = nil) -> LanguageService {
+        LanguageService(launch: {
             let (client, end) = MemoryStream.pair()
             let fake = VerbsOnlyLanguageServer(end)
             Task { await fake.run() }
             return try await MeepLanguageServer.start(over: client)
-        }
+        }, version: { version.flatMap { MeepVersion($0) } })
     }
 
     func run() async {
@@ -169,6 +169,22 @@ struct CodeToolTests {
         #expect(!result.isError)
         #expect(json?["noSource"]?.string?.contains("404") == true)
         #expect(code(result) == nil)
+    }
+
+    /// The catalogue and its C# are this Mac's, so when the pipeline's host runs another build, Claude hears so.
+    @Test func saysWhenTheHostRunsAnotherBuild() async throws {
+        let viewer = try await TestViewer(slowly: true, version: "2.0.52")
+        defer { viewer.stop() }
+        viewer.language = VerbsOnlyLanguageServer.service(version: "2.0.60")
+        viewer.sources = SourceLibrary(cache: nil, fetcher: GitHubStandIn())
+        let registry = ContinuumTools.registry(for: viewer)
+        let (json, _) = try await call(registry, "read_inflection_source", ["address": "meep://sim/orders/Prices"])
+        #expect(json?["meepOnThisMac"] == "2.0.60" && json?["meepOnItsHost"] == "2.0.52")
+        #expect(json?["note"]?.string?.contains("runs Meep 2.0.52") == true)
+        let (_, verbs) = try await call(registry, "describe_verbs", ["verb": "Fetch.HTTP", "address": "meep://sim/orders"])
+        #expect(code(verbs) == "This is from this Mac's Meep, 2.0.60. Simulated runs 2.0.52, where these may differ.")
+        let (_, anywhere) = try await call(registry, "describe_verbs", ["verb": "Fetch.HTTP"])
+        #expect(anywhere.content.count == 1, "nothing to compare with")
     }
 
     @Test func needsALanguageServer() async throws {

@@ -178,6 +178,36 @@ struct LanguageServerTests {
         #expect(await script.methods() == ["initialize", "initialized"])
     }
 
+    @Test func itsVersionIsTheOneItGivesOrTheProgramsOwn() async throws {
+        // Meep2 gives its name alone so far.
+        let (server, _, running) = try await start()
+        defer { running.cancel() }
+        #expect(await server.version == nil)
+        let (client, end) = MemoryStream.pair()
+        let script = ScriptedServer(end)
+        await script.answer("initialize", with: ["capabilities": [:], "serverInfo": ["name": "meep", "version": "2.0.61"]])
+        let telling = Task { await script.run() }
+        defer { telling.cancel() }
+        #expect(try await MeepLanguageServer.start(over: client).version?.description == "2.0.61")
+
+        #if os(macOS)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("synesthesia-version-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func program(_ name: String, _ script: String) throws -> String {
+            let path = folder.appendingPathComponent(name).path
+            try "#!/bin/sh\n\(script)\n".write(toFile: path, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            return path
+        }
+        let meep = try program("meep", #"[ "$1" = --version ] && echo "meep 2.0.44 on .NET 11.0.0""#)
+        #expect(await LanguageServerProcess.version(of: meep)?.description == "2.0.44")
+        let stuck = try program("stuck", "exec sleep 30")
+        #expect(await LanguageServerProcess.version(of: stuck, within: .milliseconds(200)) == nil)
+        #expect(await LanguageServerProcess.version(of: folder.appendingPathComponent("none").path) == nil)
+        #endif
+    }
+
     @Test func changesGoInOrderBeforeWhatsAskedAboutThem() async throws {
         let (server, script, running) = try await start()
         defer { running.cancel() }

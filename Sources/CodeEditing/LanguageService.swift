@@ -1,5 +1,6 @@
 import Foundation
 import LanguageClient
+import MeepClient
 import Observation
 
 /// The app's one `meep lsp`, shared by every open document: started when first needed, started again if it stops,
@@ -21,6 +22,10 @@ public final class LanguageService {
     public private(set) var state: State = .idle
     /// What the running server can do.
     public private(set) var capabilities: ServerCapabilities?
+    /// The version of Meep the server is part of, whose verbs and C# it describes, once known.
+    public private(set) var version: MeepVersion?
+    @ObservationIgnored private let findVersion: @Sendable () async -> MeepVersion?
+    @ObservationIgnored private var learning: Task<Void, Never>?
 
     @ObservationIgnored private let launch: @Sendable () async throws -> MeepLanguageServer
     @ObservationIgnored private var server: MeepLanguageServer?
@@ -36,9 +41,11 @@ public final class LanguageService {
         weak var document: MeeplangDocument?
     }
 
-    /// `launch` starts a server and returns it initialized. On the Mac it starts `meep lsp`.
-    public init(launch: @escaping @Sendable () async throws -> MeepLanguageServer) {
+    /// `launch` starts a server and returns it initialized. On the Mac it starts `meep lsp`. `version` finds the
+    /// version of the one just started, when it doesn't say itself.
+    public init(launch: @escaping @Sendable () async throws -> MeepLanguageServer, version: @escaping @Sendable () async -> MeepVersion? = { nil }) {
         self.launch = launch
+        findVersion = version
         let (operations, queue) = AsyncStream<@MainActor () async -> Void>.makeStream()
         self.queue = queue
         draining = Task { @MainActor in
@@ -71,6 +78,12 @@ public final class LanguageService {
     /// Every verb and inflection a document can use, or the core modules' without one.
     public func verbs(for uri: String? = nil) async throws -> [VerbEntry] {
         try await perform { try await $0.verbs(uri) }
+    }
+
+    /// Waits for the running server's version, if it's still being found.
+    public func learnVersion() async -> MeepVersion? {
+        await learning?.value
+        return version
     }
 
     /// Stops the server, as the app quits.
@@ -112,6 +125,10 @@ public final class LanguageService {
         server = started
         failedAt = nil
         capabilities = await started.capabilities
+        learning = Task { [weak self, findVersion] in
+            let found = if let said = await started.version { said as MeepVersion? } else { await findVersion() }
+            if let self, self.server === started { self.version = found }
+        }
         state = .running
         listen(to: started)
         for entry in documents.values {

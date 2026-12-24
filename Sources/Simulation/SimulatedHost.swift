@@ -25,6 +25,8 @@ public actor SimulatedHost: HostLink {
     public let permissions: [DaemonPermission]
     /// Whether a client may read what its pipelines have saved, and its machines.
     public let readsState: Bool
+    /// The version of Meep it says it runs.
+    public let version: String
     /// Messages sent in, by pipeline and module label, for taps on that module to show.
     private var injected: [String: [TappedMessage]] = [:]
     private var injections = 0
@@ -34,8 +36,9 @@ public actor SimulatedHost: HostLink {
 
     public init(
         name: String = "simulated", latency: Duration = .milliseconds(20), pipelines: [PipelineSpec] = PipelineSpec.demo,
-        permissions: [DaemonPermission] = [.observe], readsState: Bool = true, clockSkew: Duration = .zero, cores: Int = 8
+        permissions: [DaemonPermission] = [.observe], readsState: Bool = true, clockSkew: Duration = .zero, cores: Int = 8, version: String = "simulated"
     ) {
+        self.version = version
         self.readsState = readsState
         self.name = name
         id = Self.id(for: name)
@@ -70,7 +73,7 @@ public actor SimulatedHost: HostLink {
     }
 
     var identity: HostIdentity {
-        HostIdentity(id: id, names: [name, "\(name).simulated"], addresses: ["10.0.0.\((Int(id.prefix(2), radix: 16) ?? 0) % 200 + 20)"], version: "simulated", pid: 0)
+        HostIdentity(id: id, names: [name, "\(name).simulated"], addresses: ["10.0.0.\((Int(id.prefix(2), radix: 16) ?? 0) % 200 + 20)"], version: version, pid: 0)
     }
 
     func answer() async throws {
@@ -82,7 +85,7 @@ public actor SimulatedHost: HostLink {
         try await answer()
         let identity = identity
         return DaemonInfo(
-            version: "simulated", processId: 0, socket: "simulated://\(name)", permissions: permissions.map(\.rawValue),
+            version: version, processId: 0, socket: "simulated://\(name)", permissions: permissions.map(\.rawValue),
             client: "synesthesia, a simulated client", pipelines: pipelineSpecs.map(\.name),
             id: id, names: identity.names, addresses: identity.addresses, listening: listening, sending: sending, clock: clockNow
         )

@@ -62,10 +62,10 @@ final class TestViewer: Viewer {
 
     /// Counts come every 40 ms for every pipeline, or with `slowly`, only totals unless a pipeline is watched. Named
     /// `simulated`, the demo's flows between its pipelines are known; with `flows`, every pipeline's places come too.
-    init(slowly: Bool = false, name: String = "sim", flows: Bool = false, and more: [PipelineSpec] = []) async throws {
+    init(slowly: Bool = false, name: String = "sim", flows: Bool = false, version: String = "simulated", and more: [PipelineSpec] = []) async throws {
         canvasStage = ContinuumStage(continuum: continuum)
         let host = continuum.add(host: name, title: "Simulated", kind: .simulated)
-        let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more)
+        let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more, version: version)
         let settings: HostSession.Settings = slowly ? .init(replanEvery: .milliseconds(50), rateScale: 2)
             : .init(leastDetail: .modules, replanEvery: .milliseconds(50), rateScale: 0.1, leastFlowDetail: flows ? .close : .none)
         let session = HostSession(host: host, settings: settings) { link }
