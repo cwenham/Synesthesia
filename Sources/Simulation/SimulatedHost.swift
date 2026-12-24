@@ -23,6 +23,8 @@ public actor SimulatedHost: HostLink {
     private var closed = false
     /// The `meep.daemon.*` permissions a client holds: observe only, unless made with more, as a test of injecting.
     public let permissions: [DaemonPermission]
+    /// Whether a client may read what its pipelines have saved, and its machines.
+    public let readsState: Bool
     /// Messages sent in, by pipeline and module label, for taps on that module to show.
     private var injected: [String: [TappedMessage]] = [:]
     private var injections = 0
@@ -32,8 +34,9 @@ public actor SimulatedHost: HostLink {
 
     public init(
         name: String = "simulated", latency: Duration = .milliseconds(20), pipelines: [PipelineSpec] = PipelineSpec.demo,
-        permissions: [DaemonPermission] = [.observe], clockSkew: Duration = .zero, cores: Int = 8
+        permissions: [DaemonPermission] = [.observe], readsState: Bool = true, clockSkew: Duration = .zero, cores: Int = 8
     ) {
+        self.readsState = readsState
         self.name = name
         id = Self.id(for: name)
         self.latency = latency
@@ -289,6 +292,33 @@ public actor SimulatedHost: HostLink {
         return await membership.status(for: name)
     }
 
+    public func savedState(of pipeline: String, contents: Bool) async throws -> SavedState {
+        try await answer()
+        let spec = try spec(pipeline)
+        try mayReadState(of: pipeline)
+        var state = SavedState(
+            pipeline: pipeline, folder: "/simulated/state/\(pipeline)", running: spec.state.isLive, containers: spec.saved, setAside: spec.setAside
+        )
+        if !contents {
+            for index in state.containers.indices { state.containers[index].entries = nil }
+        }
+        return state
+    }
+
+    public func machines() async throws -> MachineList {
+        try await answer()
+        try mayReadState(of: "machines")
+        let models = pipelineSpecs.flatMap { spec in
+            Set(spec.machines.map(\.model)).sorted().map { MachineModel(name: $0, hash: "simulated", by: "\(spec.name) on \(id)") }
+        }
+        return MachineList(models: models, machines: pipelineSpecs.flatMap(\.machines).sorted { $0.id < $1.id })
+    }
+
+    private func mayReadState(of what: String) throws {
+        guard !readsState else { return }
+        throw HostError.refused(status: 403, message: "That needs \(StatePermission.read) for \(what). synesthesia's credential doesn't hold it.", details: [])
+    }
+
     func enter(_ group: SimulatedGroup) {
         membership = group
     }
@@ -414,6 +444,11 @@ public struct PipelineSpec: Sendable {
     public var state = PipelineState.running
     /// What the daemon says of its state, which isn't always a problem.
     public var reason: String?
+    /// What its modules have saved, and what's kept from modules taken out of it.
+    public var saved: [SavedContainer] = []
+    public var setAside: [StateSetAside] = []
+    /// The state machines it loaded the models of.
+    public var machines: [Machine] = []
 
     /// One module, and how it treats what reaches it.
     public struct ModuleSpec: Sendable {
@@ -742,6 +777,43 @@ public struct PipelineSpec: Sendable {
         modules[20].copyOf = 18
         modules[21].copyOf = 19
         return PipelineSpec(name: "tangled", modules: modules)
+    }()
+
+    /// A pipeline that saves state and moves machines, with a module taken out of it lately.
+    public static let lamps: PipelineSpec = {
+        var hall = ModuleSpec("Change", .step, name: "Hall", from: [0])
+        hall.summary = "Lamp"
+        var spec = PipelineSpec(name: "lamps", modules: [
+            ModuleSpec("Interval", .source, name: "Ticks", rate: 2),
+            hall,
+            ModuleSpec("WriteLine", .outlet, from: [1]),
+            ModuleSpec("Expect", .step, name: "Heartbeats", from: [0], passes: 0),
+            ModuleSpec("Batch", .step, from: [0], passes: 0.02),
+            ModuleSpec("Learn", .step, name: "Habits", from: [1]),
+        ])
+        let now = Date()
+        func tick(_ count: Int) -> JSONValue {
+            ["type": "Tick", "id": .string("0000-\(count)"), "emittedBy": "Ticks", "content": ["Count": .number(count)]]
+        }
+        spec.saved = [
+            SavedContainer(module: 1, verb: "Interval", inflection: "Interval", name: "tick", count: 1, bytes: 26, version: 412,
+                           changed: now, kind: .value, entries: [SavedEntry(key: "", value: [412, "2026-12-24T11:01:41Z"], written: now)]),
+            SavedContainer(module: 4, verb: "Expect", inflection: "Expect", name: "keys", count: 4, bytes: 4108, version: 412, changed: now,
+                           shape: "by=msg.Count % 4; after=; quiet", kind: .map,
+                           entries: (0..<4).map { SavedEntry(key: "\($0)", value: [tick(408 + $0), false, 0], written: now) }),
+            SavedContainer(module: 5, verb: "Batch", inflection: "Batch", name: "held", count: 32, bytes: 29_952, version: 412, changed: now,
+                           kind: .map, entries: (0..<32).map { SavedEntry(key: "\($0)", value: tick(380 + $0), written: now) }),
+            SavedContainer(module: 6, verb: "Learn", inflection: "Learn", name: "tree", count: 1204, bytes: 88_100, version: 96,
+                           changed: now.addingTimeInterval(-3700), kind: .counters, writers: 3),
+        ]
+        spec.setAside = [StateSetAside(since: now.addingTimeInterval(-7200), until: now.addingTimeInterval(597_600), containers: [
+            SavedContainer(module: 7, verb: "Zip", inflection: "Zip", name: "waiting", count: 3, bytes: 2100, changed: now.addingTimeInterval(-7200)),
+        ])]
+        spec.machines = [
+            Machine(model: "Lamp", name: "hall", value: "on:bright", moves: 274, since: now),
+            Machine(model: "Lamp", name: "porch", value: "off", moves: 80, since: now.addingTimeInterval(-40)),
+        ]
+        return spec
     }()
 
     public static let demo: [PipelineSpec] = {

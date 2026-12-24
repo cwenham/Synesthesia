@@ -113,6 +113,8 @@ public final class MeepHost: Identifiable {
     /// The Raft group its daemon is in, as it last said, with the pipelines it shares there; nil before it has said, or
     /// from a daemon without groups. ``daemonGroup`` puts every member's view together.
     public internal(set) var group: GroupStatus?
+    /// Where its state machines are, as last read: they're asked for only while they're shown.
+    public let machines = LastRead<MachineList>()
     /// The Continuum it's in, whose other hosts may be members of its group.
     @ObservationIgnored weak var continuum: Continuum?
     /// How far its clock is ahead of this Mac's, in seconds, estimated from when its updates arrive.
@@ -213,6 +215,10 @@ public final class MeepPipeline: Identifiable {
     public internal(set) var reason: String?
     public internal(set) var restarts = 0
     public internal(set) var warnings: [String] = []
+    /// What it has saved, as last read: how much each module keeps, and apart from that, the entries themselves, which
+    /// are real content. Both are asked for only while they're shown.
+    public let savedState = LastRead<SavedState>()
+    public let savedContents = LastRead<SavedState>()
     /// Whether the daemon reloads it when its file changes; nil when the daemon doesn't say.
     public internal(set) var watching: Bool?
     public internal(set) var modules: [MeepModule] = []

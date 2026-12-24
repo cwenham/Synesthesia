@@ -176,7 +176,7 @@ struct MCPSessionTests {
 
         let tools = try await client.request("tools/list")
         let names = tools["result"]?["tools"]?.array?.compactMap { $0["name"]?.string }
-        #expect(names == ["list_continuum", "describe_pipeline", "read_pipeline_text", "describe_verbs", "read_inflection_source", "watch_counts", "describe_view", "capture_view", "show", "propose_edits", "sample_tap", "inject_message"])
+        #expect(names == ["list_continuum", "describe_pipeline", "read_pipeline_text", "describe_verbs", "read_inflection_source", "watch_counts", "describe_view", "capture_view", "show", "propose_edits", "sample_tap", "read_saved_state", "read_saved_contents", "inject_message"])
         for tool in tools["result"]?["tools"]?.array ?? [] {
             #expect(tool["inputSchema"]?["type"] == "object")
             #expect(tool["description"]?.string?.isEmpty == false)
@@ -542,6 +542,31 @@ struct ToolTests {
         #expect(refused.isError)
         let (_, noModule) = try await call(registry, "sample_tap", ["address": "ticker"])
         #expect(noModule.isError)
+    }
+
+    @Test func savedStateIsToldWithoutItsContentsUntilAskedFor() async throws {
+        let viewer = try await TestViewer(and: [.lamps])
+        defer { viewer.stop() }
+        try await waitUntil { viewer.continuum.hosts[0].pipeline("lamps")?.modules.isEmpty == false }
+        let registry = ContinuumTools.registry(for: viewer)
+        let (value, result) = try await call(registry, "read_saved_state", ["address": "lamps"])
+        #expect(!result.isError)
+        let saved = try #require(value?["saved"]?.array)
+        #expect(saved.map { $0["module"]?.string } == ["Ticks", "Heartbeats", "Batch #5", "Habits"])
+        #expect(saved[1]["entries"] == 4 && saved[1]["address"]?.string?.hasSuffix("/lamps/m4") == true)
+        #expect(saved.allSatisfy { $0["contents"] == nil })
+        #expect(value?["keptFromModulesTakenOut"]?.array?.first?["saved"]?.array?.first?["module"]?.string == "Zip #7")
+        #expect(value?["machines"]?.array?.map { $0["state"]?.string } == ["on:bright", "off"])
+        #expect(value?["machines"]?.array?.first?["modelLoadedBy"]?.string?.hasPrefix("lamps on ") == true)
+
+        let (contents, _) = try await call(registry, "read_saved_contents", ["address": "lamps/m5", "limit": 3])
+        let batch = try #require(contents?["saved"]?.array?.first)
+        #expect(contents?["saved"]?.array?.count == 1)
+        #expect(batch["contents"]?.array?.count == 3 && batch["leftOut"] == 29)
+        #expect(batch["contents"]?.array?.first?["value"]?["content"]?["Count"] == 380)
+
+        let (host, _) = try await call(registry, "read_saved_state", ["address": .string(viewer.continuum.hosts[0].address.description)])
+        #expect(host?["machines"]?.array?.count == 2 && host?["saved"] == nil)
     }
 
     @Test func aMessageIsOfferedForThePersonToSend() async throws {

@@ -658,6 +658,13 @@ public final class ClaudeChat {
                 detail: body.map { $0.count > 400 ? String($0.prefix(400)) + "…" : $0 },
                 note: "If you allow it, the message opens in the composer. Nothing is sent unless you send it."
             )
+        case ("read_saved_contents", _):
+            return Approval(
+                id: id, tool: tool.name, asks: asks,
+                headline: "Claude wants to read what \(address) has saved.",
+                detail: nil,
+                note: "Saved state is real contents, whole messages among them. They'll be sent to Anthropic's API as part of this conversation."
+            )
         case (_, .sendsMessages):
             var parts: [String] = []
             if let condition = input["where"]?.string { parts.append("Where \(condition)") }

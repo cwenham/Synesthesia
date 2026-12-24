@@ -1,0 +1,28 @@
+{
+  "store": "this daemon",
+  "models": [
+    {
+      "name": "Lamp",
+      "hash": "74bd9f364815f826d982119bf397868a",
+      "by": "lamps on 6cb0b634-6c8c-4b5f-9298-9f072579263b"
+    }
+  ],
+  "machines": [
+    {
+      "model": "Lamp",
+      "name": "hall",
+      "value": "on:bright",
+      "moves": 89,
+      "since": "2026-12-24T11:02:14.802898Z",
+      "transition": "01a2a7b7-4212-7603-a578-6949f7903ba3"
+    },
+    {
+      "model": "Lamp",
+      "name": "porch",
+      "value": "on:dim",
+      "moves": 64,
+      "since": "2026-12-24T11:02:14.901958Z",
+      "transition": "01a2a7b7-4275-7d63-99d4-cbd0dbac840d"
+    }
+  ]
+}

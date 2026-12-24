@@ -320,6 +320,15 @@ public actor DaemonConnection: HostLink {
         try await required(request("GET", "/raft", as: GroupStatus.self), "/raft")
     }
 
+    public func savedState(of pipeline: String, contents: Bool) async throws -> SavedState {
+        let path = "/pipelines/\(Self.escape(pipeline))/state" + (contents ? "?entries=true" : "")
+        return try await required(request("GET", path, as: SavedState.self), path)
+    }
+
+    public func machines() async throws -> MachineList {
+        try await required(request("GET", "/machines", as: MachineList.self), "/machines")
+    }
+
     /// An answer whose body isn't needed.
     struct Ignored: Decodable, Sendable {}
 

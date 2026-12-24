@@ -389,7 +389,10 @@ struct ClaudeChatTests {
         defer { viewer.stop() }
         let registry = ContinuumTools.registry(for: viewer)
         #expect(registry.tools.filter { $0.asks == .change }.map(\.name).sorted() == ["inject_message", "propose_edits"])
-        #expect(registry.tools.filter { $0.asks == .sendsMessages }.map(\.name) == ["sample_tap"])
+        #expect(registry.tools.filter { $0.asks == .sendsMessages }.map(\.name) == ["sample_tap", "read_saved_contents"])
+        let reading = ClaudeChat.approval(2, tool: try #require(registry.tool("read_saved_contents")), asks: .sendsMessages, input: ["address": "meep://sim/orders"])
+        #expect(reading.headline == "Claude wants to read what meep://sim/orders has saved.")
+        #expect(reading.note.contains("Anthropic"))
         // show changes only the view, so it isn't asked about.
         #expect(registry.tool("show")?.asks == nil)
         let proposal = ClaudeChat.approval(1, tool: try #require(registry.tool("propose_edits")), asks: .change, input: [
@@ -719,6 +722,8 @@ struct SchemaCheckTests {
             "watch_counts": ["address": "meep://sim/orders", "seconds": 3],
             "show": ["address": "meep://sim/orders/m2"],
             "sample_tap": ["address": "meep://sim/orders/m2", "where": "msg is ErrorMessage", "sample": 0.5, "seconds": 5, "limit": 20],
+            "read_saved_state": ["address": "meep://sim/orders"],
+            "read_saved_contents": ["address": "meep://sim/orders/m2", "limit": 5],
             "inject_message": ["address": "meep://sim/orders/m1", "json": ["n": 1]],
             "propose_edits": ["address": "meep://sim/orders", "summary": "Gate", "edits": [["kind": "add", "module": "m2", "value": "Where msg.Count > 2 as Gate"]]],
         ]

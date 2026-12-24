@@ -2,6 +2,20 @@
 
 Ideas to come back to, newest first. None has been agreed or started. What's left of catching up with Meep2 is a list of its own, in order, at the end of [meep2-december.md](Design/meep2-december.md).
 
+## Saved state and state machines
+
+From 24 December 2026, after the State and Machines tabs.
+
+- **Show a machine's state on the tiles that use it.** A `Change` or `Check` tile could say `hall: on:bright` under its name.
+  - **Why:** where a machine is explains why a `Check` lets nothing through, and now it's a tab away.
+  - **Needs:** machines read while such a tile is close enough to read, and something to say when a tile moves many machines, such as the last one moved. A subscription from Meep2 would be better than asking every few seconds.
+- **Draw a machine as a diagram.** Its states and the moves between them, with the current one lit.
+  - **Why:** a `machine` block is a graph already, and it's hard to picture from its text.
+  - **Needs:** the model's states and moves from Meep2, which gives only its name and hash.
+- **Forget state, or move a machine by hand.** From the State tab's context menu.
+  - **Why:** clearing a stuck `Batch` or a stale `Expect` key is what someone looking at saved state often wants next.
+  - **Needs:** `meep.state.write`, a box of its own for it in the Auto tabs, and a confirmation in the app that says what will be lost.
+
 ## Groups of daemons
 
 From 24 December 2026, after groups were first drawn on the canvas.

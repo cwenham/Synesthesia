@@ -13,8 +13,8 @@ public struct HostSetup: Sendable {
     public var hostName: String
     /// How to reach the host's machine with ssh, and run its `meep`.
     public var ssh: SSHTarget
-    /// What the credential holds: observe, and inject or control if asked.
-    public var permissions: [DaemonPermission]
+    /// What the credential holds: observe, and inject, control or saved state if asked.
+    public var permissions: CredentialGrant
     /// The daemon's TLS address, when it's reached that way, to trust its certificate and show it a client certificate.
     public var tls: HTTPSTarget?
     /// Where keys, credentials and certificates are kept.
@@ -22,7 +22,7 @@ public struct HostSetup: Sendable {
     public var tunnels: SSHTunnelProvider
 
     public init(
-        hostName: String, ssh: SSHTarget, permissions: [DaemonPermission], tls: HTTPSTarget? = nil,
+        hostName: String, ssh: SSHTarget, permissions: CredentialGrant, tls: HTTPSTarget? = nil,
         keys: URL = HostStore.keysFolder, tunnels: SSHTunnelProvider = SSHTunnelProvider()
     ) {
         self.hostName = hostName
@@ -43,7 +43,7 @@ public struct HostSetup: Sendable {
     public func run(progress: @escaping @Sendable (String) -> Void) async throws -> Outcome {
         try FileManager.default.createDirectory(at: keys, withIntermediateDirectories: true)
         let key = try synesthesiasKey(progress: progress)
-        progress("Asking meep on \(ssh.description) to issue a credential for it, holding \(permissions.map(\.shortName).joined(separator: ", "))…")
+        progress("Asking meep on \(ssh.description) to issue a credential for it, holding \(permissions.words)…")
         let text = try await tunnels.run(issueCommand, on: ssh, input: Data(SSHKeys.publicKeyLine(try key.publicKey(), comment: Self.keyID).utf8))
         let credential = try Credential(text: text)
         guard credential.publicKey == (try key.publicKey()) else {
@@ -111,7 +111,7 @@ public struct HostSetup: Sendable {
     /// What issues the credential on the host: `meep trust issue` on the public key sent on standard input, printing
     /// the credential, in a folder of its own that's taken away after.
     var issueCommand: String {
-        let holds = permissions.map { "--permission \($0.rawValue)" }.joined(separator: " ")
+        let holds = permissions.names.map { "--permission \($0)" }.joined(separator: " ")
         return #"d=$(mktemp -d) || exit 1; cat > "$d/synesthesia.pub"; "# + ssh.meepCommand
             + #" trust issue "$d/synesthesia.pub" --id \#(Self.keyID) \#(holds) --out "$d/credential" >&2; s=$?; [ $s -eq 0 ] && cat "$d/credential"; rm -rf "$d"; exit $s"#
     }

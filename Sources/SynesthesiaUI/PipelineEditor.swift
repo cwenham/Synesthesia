@@ -241,7 +241,7 @@ public final class PipelineEditor: StageEditing {
     public func probe(_ target: Probe.Target) {
         guard let host else { return }
         workspace.openProbe(on: target, in: pipeline, host: host)
-        showsProbes = true
+        dockTab = .probes
     }
 
     public func compose(into key: String) {
@@ -253,8 +253,12 @@ public final class PipelineEditor: StageEditing {
         workspace.showCode(of: pipeline, host: host, at: key)
     }
 
-    /// Whether the dock under the canvas shows the probes rather than the modules' counts.
-    public var showsProbes = false
+    /// What the dock under the canvas shows.
+    public enum DockTab: Hashable, Sendable {
+        case modules, state, probes
+    }
+
+    public var dockTab = DockTab.modules
 
     // MARK: Undo
 

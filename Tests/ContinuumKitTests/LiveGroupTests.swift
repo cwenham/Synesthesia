@@ -1,6 +1,7 @@
 import Foundation
 import MeepClient
 import Testing
+import TestSupport
 @testable import ContinuumKit
 
 /// Against a real Raft group, when `MEEP_TEST_GROUP_SOCKETS` names its daemons' sockets, separated by commas, with a

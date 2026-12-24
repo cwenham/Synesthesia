@@ -1,0 +1,231 @@
+{
+  "pipeline": "lamps",
+  "folder": "/home/meep/.meep/state/lamps",
+  "running": true,
+  "containers": [
+    {
+      "module": 1,
+      "verb": "Interval",
+      "inflection": "Interval",
+      "name": "tick",
+      "count": 1,
+      "bytes": 27,
+      "version": 47,
+      "changed": "2026-12-24T11:02:14.218295Z",
+      "kind": "value",
+      "entries": [
+        {
+          "key": "",
+          "value": [
+            87,
+            "2026-12-24T11:02:13.8023280Z"
+          ],
+          "written": "2026-12-24T11:02:14.218021Z"
+        }
+      ]
+    },
+    {
+      "module": 5,
+      "verb": "Changed",
+      "inflection": "Changed",
+      "name": "values",
+      "count": 5,
+      "bytes": 235,
+      "version": 47,
+      "changed": "2026-12-24T11:02:14.218295Z",
+      "shape": "value=msg.Count; by=msg.Count % 5",
+      "kind": "map",
+      "entries": [
+        {
+          "key": "1",
+          "value": [
+            -1479139934188797700,
+            "2026-12-24T11:02:13.3024780Z",
+            "2026-12-24T11:02:13.3024780Z"
+          ],
+          "written": "2026-12-24T11:02:13.779996Z"
+        },
+        {
+          "key": "2",
+          "value": [
+            -4212239553720845300,
+            "2026-12-24T11:02:13.8023750Z",
+            "2026-12-24T11:02:13.8023750Z"
+          ],
+          "written": "2026-12-24T11:02:14.218021Z"
+        }
+      ]
+    },
+    {
+      "module": 6,
+      "verb": "Expect",
+      "inflection": "Expect",
+      "name": "keys",
+      "count": 4,
+      "bytes": 4112,
+      "version": 47,
+      "changed": "2026-12-24T11:02:14.218295Z",
+      "shape": "by=msg.Count % 4; after=; quiet",
+      "kind": "map",
+      "entries": [
+        {
+          "key": "1",
+          "value": [
+            {
+              "type": "Tick",
+              "id": "01a2a7b7-3a42-7d0c-a13a-f5d6f36ac9dc",
+              "created": "2026-12-24T11:02:12.8024220Z",
+              "emittedBy": "Fifths",
+              "content": {
+                "Count": 85,
+                "Payload": null,
+                "Due": "2026-12-24T11:02:12.8023820Z"
+              },
+              "fam": [
+                {
+                  "type": "MessageStub",
+                  "id": "01a2a7b7-3a42-76ed-8620-dd10538f5894",
+                  "created": "2026-12-24T11:02:12.8023820Z",
+                  "emittedBy": "Ticks"
+                },
+                {
+                  "type": "VerifiedMessage",
+                  "id": "01a2a7b6-94b5-7764-84f9-bb8f97a4ebff",
+                  "created": "2026-12-24T11:01:30.4216200Z",
+                  "emittedBy": "Pipeline"
+                }
+              ]
+            },
+            "2026-12-24T11:02:12.8024350Z",
+            "2026-12-24T11:02:12.8024350Z",
+            false,
+            0,
+            null,
+            "0001-01-01T00:00:00.0000000Z"
+          ],
+          "written": "2026-12-24T11:02:13.779996Z"
+        },
+        {
+          "key": "2",
+          "value": [
+            {
+              "type": "Tick",
+              "id": "01a2a7b7-3c36-7aab-9d25-0828987bd173",
+              "created": "2026-12-24T11:02:13.3024810Z",
+              "emittedBy": "Fifths",
+              "content": {
+                "Count": 86,
+                "Payload": null,
+                "Due": "2026-12-24T11:02:13.3024050Z"
+              },
+              "fam": [
+                {
+                  "type": "MessageStub",
+                  "id": "01a2a7b7-3c36-7478-b7db-33b4bee31072",
+                  "created": "2026-12-24T11:02:13.3024060Z",
+                  "emittedBy": "Ticks"
+                },
+                {
+                  "type": "VerifiedMessage",
+                  "id": "01a2a7b6-94b5-7764-84f9-bb8f97a4ebff",
+                  "created": "2026-12-24T11:01:30.4216200Z",
+                  "emittedBy": "Pipeline"
+                }
+              ]
+            },
+            "2026-12-24T11:02:13.3025010Z",
+            "2026-12-24T11:02:13.3025010Z",
+            false,
+            0,
+            null,
+            "0001-01-01T00:00:00.0000000Z"
+          ],
+          "written": "2026-12-24T11:02:13.779996Z"
+        }
+      ]
+    },
+    {
+      "module": 8,
+      "verb": "Batch",
+      "inflection": "Batch",
+      "name": "held",
+      "count": 87,
+      "bytes": 81559,
+      "version": 47,
+      "changed": "2026-12-24T11:02:14.218295Z",
+      "kind": "map",
+      "entries": [
+        {
+          "key": "0",
+          "value": {
+            "type": "Tick",
+            "id": "01a2a7b6-9627-7c7f-9564-ad34f68c2fd0",
+            "created": "2026-12-24T11:01:30.7918480Z",
+            "emittedBy": "Ticks",
+            "content": {
+              "Count": 1,
+              "Payload": null,
+              "Due": "2026-12-24T11:01:30.7914110Z"
+            },
+            "fam": [
+              {
+                "type": "VerifiedMessage",
+                "id": "01a2a7b6-94b5-7764-84f9-bb8f97a4ebff",
+                "created": "2026-12-24T11:01:30.4216200Z",
+                "emittedBy": "Pipeline"
+              }
+            ]
+          },
+          "written": "2026-12-24T11:01:31.79355Z"
+        },
+        {
+          "key": "1",
+          "value": {
+            "type": "Tick",
+            "id": "01a2a7b6-982e-7b09-b4c7-cabc8e724f06",
+            "created": "2026-12-24T11:01:31.3102460Z",
+            "emittedBy": "Ticks",
+            "content": {
+              "Count": 2,
+              "Payload": null,
+              "Due": "2026-12-24T11:01:31.3102410Z"
+            },
+            "fam": [
+              {
+                "type": "VerifiedMessage",
+                "id": "01a2a7b6-94b5-7764-84f9-bb8f97a4ebff",
+                "created": "2026-12-24T11:01:30.4216200Z",
+                "emittedBy": "Pipeline"
+              }
+            ]
+          },
+          "written": "2026-12-24T11:01:31.79355Z"
+        }
+      ]
+    },
+    {
+      "module": 10,
+      "verb": "Interval",
+      "inflection": "Interval",
+      "name": "tick",
+      "count": 1,
+      "bytes": 27,
+      "version": 44,
+      "changed": "2026-12-24T11:02:14.218295Z",
+      "kind": "value",
+      "entries": [
+        {
+          "key": "",
+          "value": [
+            63,
+            "2026-12-24T11:02:14.2022600Z"
+          ],
+          "written": "2026-12-24T11:02:14.218021Z"
+        }
+      ]
+    }
+  ],
+  "setAside": [],
+  "snapshot": "2026-12-24T11:01:30.479762Z",
+  "notices": []
+}

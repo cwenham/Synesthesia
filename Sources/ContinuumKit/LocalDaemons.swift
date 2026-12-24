@@ -383,7 +383,7 @@ public struct LocalSetup: Sendable {
     }
 
     public var check: LocalDaemonCheck
-    public var permissions: [DaemonPermission]
+    public var permissions: CredentialGrant
     public var keys: URL
     public var shell: any ShellRunning
     /// Asks the daemon who it takes the holder of a credential to be, to see whether it's accepted.
@@ -392,7 +392,7 @@ public struct LocalSetup: Sendable {
     public var startWait: Duration
 
     public init(
-        check: LocalDaemonCheck, permissions: [DaemonPermission], keys: URL = HostStore.keysFolder, shell: any ShellRunning = SystemShell(),
+        check: LocalDaemonCheck, permissions: CredentialGrant, keys: URL = HostStore.keysFolder, shell: any ShellRunning = SystemShell(),
         startWait: Duration = .seconds(10), tryCredential: @escaping @Sendable (String, CredentialChoice) async throws -> Void = LocalSetup.connecting
     ) {
         self.check = check
@@ -442,7 +442,7 @@ public struct LocalSetup: Sendable {
         let issuing = check.credentials.isEmpty
         let key = issuing ? try synesthesiasKey(progress: progress) : nil
         if let key {
-            progress("Issuing Synesthesia's key a credential from \(daemon.user)'s trust store, holding \(permissions.map(\.shortName).joined(separator: ", "))…")
+            progress("Issuing Synesthesia's key a credential from \(daemon.user)'s trust store, holding \(permissions.words)…")
             script.append(issueScript(publicKey: key))
         }
         if steps.contains(.start), let service = daemon.service, daemon.startsWithMachine {
@@ -554,7 +554,7 @@ public struct LocalSetup: Sendable {
     /// read, printing it and taking the folder away after.
     func issueScript(publicKey: String) -> String {
         let daemon = check.daemon
-        let holds = permissions.flatMap { ["--permission", $0.rawValue] }
+        let holds = permissions.names.flatMap { ["--permission", $0] }
         let issue = ["sudo", "-u", daemon.user, "-H", "env", "MEEP_HOME=\(daemon.meepHome)", daemon.meepCommand, "trust", "issue", "$d/synesthesia.pub",
                      "--id", HostSetup.keyID] + holds + ["--out", "$d/credential"]
         return [

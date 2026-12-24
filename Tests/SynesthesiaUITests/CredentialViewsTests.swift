@@ -137,6 +137,9 @@ struct CredentialViewsTests {
         #expect(auto.permissions == [.observe])
         auto.control = true
         #expect(auto.permissions == [.observe, .control])
+        auto.state = true
+        #expect(auto.permissions.names.last == "meep.state.read")
+        auto.state = false
         #expect(auto.target()?.meepCommand == "MEEP_HOME=~/m meep")
         auto.destination = " "
         #expect(auto.target() == nil)

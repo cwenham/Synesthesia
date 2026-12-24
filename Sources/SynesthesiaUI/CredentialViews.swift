@@ -280,7 +280,8 @@ struct CredentialSummary: View {
     }
 }
 
-/// The three `meep.daemon.*` permissions, those held shown and those not dimmed, with what each allows on hover.
+/// The three `meep.daemon.*` permissions, those held shown and those not dimmed, with what each allows on hover, and
+/// saved state when it's held: a daemon doesn't say whether it is, though a credential does.
 struct PermissionList: View {
     let held: [String]
 
@@ -292,7 +293,12 @@ struct PermissionList: View {
                     .foregroundStyle(holds ? .primary : .tertiary)
                     .help("\(permission.rawValue): \(holds ? "may" : "may not") \(permission.meaning)")
             }
-            let others = held.filter { name in !DaemonPermission.allCases.contains { $0.rawValue == name } }
+            let state = held.filter { $0 == StatePermission.read || $0.hasPrefix(StatePermission.read + ":") }
+            if !state.isEmpty {
+                Label("saved state", systemImage: "checkmark.circle.fill")
+                    .help("\(state.joined(separator: ", ")): may \(StatePermission.meaning)")
+            }
+            let others = held.filter { name in !DaemonPermission.allCases.contains { $0.rawValue == name } && !state.contains(name) }
             if !others.isEmpty {
                 Text("and \(others.joined(separator: ", "))").foregroundStyle(.secondary).lineLimit(1)
                     .help("Permissions for pipelines' gates, which the daemon itself doesn't look at: \(others.joined(separator: ", "))")
@@ -590,6 +596,8 @@ struct AutoDraft: Equatable {
     var command = "meep"
     var inject = false
     var control = false
+    /// To read what pipelines have saved, which can hold whole messages.
+    var state = false
     /// For a host reached through SSH as some other user than the daemon's: a credential is needed then.
     var needsCredential = false
 
@@ -599,8 +607,8 @@ struct AutoDraft: Equatable {
         command = target.meepCommand
     }
 
-    var permissions: [DaemonPermission] {
-        [.observe] + (inject ? [.inject] : []) + (control ? [.control] : [])
+    var permissions: CredentialGrant {
+        CredentialGrant([.observe] + (inject ? [.inject] : []) + (control ? [.control] : []), readsState: state)
     }
 
     func target(port: Int? = nil, options: [String] = []) -> SSHTarget? {
@@ -628,10 +636,11 @@ struct AutoFields: View {
                 Toggle("observe", isOn: .constant(true)).disabled(true)
                 Toggle("inject", isOn: $draft.inject)
                 Toggle("control", isOn: $draft.control)
+                Toggle("saved state", isOn: $draft.state)
             }
             .toggleStyle(.checkbox)
         }
-        .help(DaemonPermission.allCases.map { "\($0.shortName): \($0.meaning)" }.joined(separator: "\n"))
+        .help((DaemonPermission.allCases.map { "\($0.shortName): \($0.meaning)" } + ["saved state: \(StatePermission.meaning)"]).joined(separator: "\n"))
     }
 }
 

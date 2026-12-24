@@ -286,6 +286,7 @@ struct HostDock: View {
                     Text("Pipelines").tag("pipelines")
                     Text(flows.isEmpty ? "Flows" : "Flows (\(flows.count))").tag("flows")
                     Text(boundary.isEmpty ? "Boundary" : "Boundary (\(boundary.count))").tag("boundary")
+                    Text("Machines").tag("machines")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -295,6 +296,7 @@ struct HostDock: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             switch tab {
+            case "machines": MachinesTable(host: host)
             case "flows": FlowsTable(flows: flows)
             case "boundary": BoundaryTable(endpoints: boundary)
             default: HostPipelinesTable(host: host, selection: $selection)

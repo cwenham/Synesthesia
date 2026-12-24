@@ -371,10 +371,10 @@ private struct PipelineFocus: View {
             }
             .onChange(of: workspace?.probes(for: pipeline).map(\.id) ?? []) { _, _ in
                 stage.probes = workspace?.probes(for: pipeline) ?? []
-                if !stage.probes.isEmpty, stage.probes.count > (previousProbes ?? 0) { editor.showsProbes = true }
+                if !stage.probes.isEmpty, stage.probes.count > (previousProbes ?? 0) { editor.dockTab = .probes }
                 previousProbes = stage.probes.count
             }
-            .onChange(of: stage.openedMessage) { _, opened in if opened != nil { editor.showsProbes = true } }
+            .onChange(of: stage.openedMessage) { _, opened in if opened != nil { editor.dockTab = .probes } }
             .sheet(item: Binding(get: { editor.pendingModule }, set: { editor.pendingModule = $0 })) { pending in
                 NewModuleForm(pending: pending, editor: editor)
             }
@@ -621,7 +621,7 @@ extension PipelineHeader {
     }
 }
 
-/// Under a pipeline: its modules' counts, or its probes' messages.
+/// Under a pipeline: its modules' counts, what they've saved, or its probes' messages.
 struct PipelineDock: View {
     let pipeline: MeepPipeline
     let host: MeepHost?
@@ -631,9 +631,10 @@ struct PipelineDock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Picker("Show", selection: $editor.showsProbes) {
-                    Text("Modules").tag(false)
-                    Text(probeCount == 0 ? "Probes" : "Probes (\(probeCount))").tag(true)
+                Picker("Show", selection: $editor.dockTab) {
+                    Text("Modules").tag(PipelineEditor.DockTab.modules)
+                    if host != nil { Text("State").tag(PipelineEditor.DockTab.state) }
+                    Text(probeCount == 0 ? "Probes" : "Probes (\(probeCount))").tag(PipelineEditor.DockTab.probes)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -642,9 +643,12 @@ struct PipelineDock: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            if editor.showsProbes {
+            switch editor.dockTab {
+            case .probes:
                 ProbeDock(probes: workspace?.probes(for: pipeline) ?? [], stage: editor.stage)
-            } else {
+            case .state where host != nil:
+                if let host { StateDock(pipeline: pipeline, host: host, stage: editor.stage) }
+            case .modules, .state:
                 ModuleTable(modules: pipeline.modules, current: host?.isReachable ?? false)
             }
         }
@@ -859,6 +863,18 @@ struct Breadcrumb: View {
 }
 
 enum Format {
+    /// How long ago something was, in the largest unit that says it: 4 s ago, 12 min ago, then the date.
+    static func ago(_ date: Date, now: Date = Date()) -> String {
+        let seconds = now.timeIntervalSince(date)
+        return switch seconds {
+        case ..<1.5: "just now"
+        case ..<60: "\(Int(seconds)) s ago"
+        case ..<3600: "\(Int(seconds / 60)) min ago"
+        case ..<86_400: "\(Int(seconds / 3600)) h ago"
+        default: date.formatted(date: .abbreviated, time: .omitted)
+        }
+    }
+
     /// Processor cores, to two places when there are few.
     static func cores(_ value: Double) -> String {
         value < 0.1 ? value.formatted(.number.precision(.fractionLength(2))) : value.formatted(.number.precision(.fractionLength(1)))

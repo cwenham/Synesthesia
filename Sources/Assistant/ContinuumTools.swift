@@ -91,7 +91,8 @@ public enum ContinuumTools {
         or C# beside it show, which is cheaper and more exact than capture_view's image. show points the app at an \
         address so the person can see what you mean, and can open a module's C#. propose_edits shows changes to a pipeline's text for the \
         person to accept or reject; nothing changes unless they accept. sample_tap shows real messages a module \
-        emits or passes on; inject_message offers a message for the person to send into a module.
+        emits or passes on; read_saved_state says how much a pipeline's modules keep between runs, and where its state \
+        machines are, and read_saved_contents gives the entries themselves; inject_message offers a message for the person to send into a module.
         """
 
     public static func registry(for viewer: Viewer) -> ToolRegistry {
@@ -107,6 +108,8 @@ public enum ContinuumTools {
             show(viewer),
             proposeEdits(viewer),
             sampleTap(viewer),
+            readSavedState(viewer),
+            readSavedContents(viewer),
             injectMessage(viewer),
         ])
     }
@@ -537,6 +540,109 @@ public enum ContinuumTools {
                             ? " Some may have come here whole from another pipeline or a recording, so emittedBy and fam can name that one's modules rather than this one's." : "")),
             ])
         }
+    }
+
+    // MARK: Saved state
+
+    static func readSavedState(_ viewer: Viewer) -> Tool {
+        Tool(
+            name: "read_saved_state", title: "Read what's saved",
+            description: "What a pipeline keeps between runs, so a restart carries on: for each module that saves state, what it keeps, how many entries and bytes, and when it last changed; what's kept from modules taken out of it lately, in case they're put back, and until when; and the state machines it uses, with the state each is in (radio:station2 is station2 inside radio), how many times it has moved and when. With a host's address, all its state machines, which its pipelines share. It gives no contents: read_saved_contents does. Each call makes a running pipeline write its state, so don't repeat it often.",
+            inputSchema: ["type": "object", "properties": ["address": addressSchema], "required": ["address"]]
+        ) { arguments in
+            let (host, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: false)
+            guard let link = host.link else { throw ToolError("\(host.title) can't be reached.") }
+            guard let pipeline else {
+                await host.machines.read { try await link.machines() }
+                if let problem = host.machines.problem { throw ToolError(problem) }
+                return .json([
+                    "keptBy": .string(host.machines.value?.isShared == true ? "\(host.title)'s group, the same on every member" : host.title),
+                    "machines": .array((host.machines.value?.machines ?? []).map { describe($0, on: host) }),
+                ])
+            }
+            await pipeline.savedState.read { try await host.savedState(of: pipeline) }
+            guard let state = pipeline.savedState.value, pipeline.savedState.problem == nil else {
+                throw ToolError(pipeline.savedState.problem ?? "\(host.title) didn't say what \(pipeline.name) has saved.")
+            }
+            var result: [String: JSONValue] = [
+                "saved": .array(state.containers.map { describe($0, of: pipeline, on: host) }), "bytes": .number(state.bytes),
+            ]
+            if !state.setAside.isEmpty {
+                result["keptFromModulesTakenOut"] = .array(state.setAside.map { group in
+                    [
+                        "takenOut": .string(host.onThisClock(group.since).formatted(.iso8601)),
+                        "forgotten": .string(host.onThisClock(group.until).formatted(.iso8601)),
+                        "saved": .array(group.containers.map { describe($0, of: nil, on: host) }),
+                    ]
+                })
+            }
+            if !state.notices.isEmpty { result["notices"] = .array(state.notices.map { .string($0) }) }
+            // Its machines too, unless they aren't Synesthesia's to read, which is a permission of their own.
+            await host.machines.read { try await link.machines() }
+            if let problem = host.machines.problem {
+                if pipeline.usesMachines { result["machinesProblem"] = .string(problem) }
+            } else {
+                let machines = host.machines(of: pipeline)
+                if !machines.isEmpty { result["machines"] = .array(machines.map { describe($0, on: host) }) }
+            }
+            return .json(.object(result))
+        }
+    }
+
+    static func readSavedContents(_ viewer: Viewer) -> Tool {
+        Tool(
+            name: "read_saved_contents", title: "Read saved contents",
+            description: "The entries a pipeline's modules, or one module, have saved: each one's key, value and when it was written. These are real values, whole messages among them, and may be sensitive: quote only what you need. A record of a verb's own is a list of its fields. Use read_saved_state first, to see what there is and how much.",
+            inputSchema: [
+                "type": "object",
+                "properties": [
+                    "address": addressSchema,
+                    "limit": ["type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "Entries to give of each container, at most."],
+                ],
+                "required": ["address"],
+            ],
+            asks: .sendsMessages
+        ) { arguments in
+            let (host, pipeline, module) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
+            let limit = Int(min(max(arguments["limit"]?.number ?? 20, 1), 200))
+            let state: SavedState
+            do { state = try await host.savedState(of: pipeline!, contents: true) } catch { throw ToolError(error.localizedDescription) }
+            let containers = state.containers.filter { module == nil || pipeline!.module(keeping: $0) === module }
+            return .json([
+                "saved": .array(containers.map { container in
+                    guard case .object(var entry) = describe(container, of: pipeline, on: host) else { return .null }
+                    let entries = container.entries ?? []
+                    entry["contents"] = .array(entries.prefix(limit).map { item in
+                        ["key": .string(item.key), "value": item.value, "written": .string(Self.preciseTime.string(from: host.onThisClock(item.written)))]
+                    })
+                    if entries.count > limit { entry["leftOut"] = .number(entries.count - limit) }
+                    return .object(entry)
+                }),
+                "note": .string(containers.isEmpty ? "Nothing is saved there." : "These are real contents."),
+            ])
+        }
+    }
+
+    static func describe(_ container: SavedContainer, of pipeline: MeepPipeline?, on host: MeepHost) -> JSONValue {
+        let module = pipeline?.module(keeping: container)
+        var entry: [String: JSONValue] = [
+            "module": .string(module?.label ?? container.moduleWords), "keeps": .string(container.name), "meaning": .string(container.meaning),
+            "entries": .number(container.count), "bytes": .number(container.bytes),
+            "changed": .string(host.onThisClock(container.changed).formatted(.iso8601)),
+        ]
+        if let pipeline, let module { entry["address"] = .string(pipeline.address.module(module.key).description) }
+        if let shape = container.shape { entry["startsAfreshIfThisChanges"] = .string(shape) }
+        if let words = container.mergeWords { entry["shared"] = .string(words) }
+        return .object(entry)
+    }
+
+    static func describe(_ machine: Machine, on host: MeepHost) -> JSONValue {
+        var entry: [String: JSONValue] = [
+            "name": .string(machine.name), "model": .string(machine.model), "state": .string(machine.value), "moves": .number(machine.moves),
+            "lastMoved": .string(host.onThisClock(machine.since).formatted(.iso8601)),
+        ]
+        if let loader = host.loader(of: machine.model) { entry["modelLoadedBy"] = .string(loader) }
+        return .object(entry)
     }
 
     static func describe(_ message: TappedMessage) -> JSONValue {

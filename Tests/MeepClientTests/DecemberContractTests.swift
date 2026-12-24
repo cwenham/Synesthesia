@@ -50,6 +50,46 @@ struct DecemberContractTests {
         #expect(!PipelineState.stopped.isLoaded && !PipelineState.failed.isLoaded)
     }
 
+    // MARK: Saved state and machines
+
+    private func fixture<Value: Decodable>(_ name: String, as type: Value.Type) throws -> Value {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+        return try MeepJSON.decoder.decode(type, from: Data(contentsOf: url))
+    }
+
+    /// Captured from a daemon running a pipeline, just after a Batch was taken out of it.
+    @Test func savedStateSaysWhatEachModuleKeepsAndWhatWasTakenOut() throws {
+        let state = try fixture("state", as: SavedState.self)
+        #expect(state.pipeline == "lamps" && state.running && state.snapshot != nil && state.notices.isEmpty)
+        #expect(state.containers.map(\.verb) == ["Interval", "Changed", "Expect", "Interval"])
+        #expect(state.containers.map(\.name) == ["tick", "values", "keys", "tick"])
+        #expect(state.containers.map(\.kind) == [.value, .map, .map, .value])
+        #expect(state.containers[2].shape == "by=msg.Count % 4; after=; quiet")
+        #expect(state.containers.allSatisfy { $0.entries == nil })
+        #expect(state.bytes == state.containers.map(\.bytes).reduce(0, +))
+        let aside = try #require(state.setAside.first)
+        #expect(aside.containers.first?.verb == "Batch" && aside.containers.first?.kind == nil)
+        #expect(aside.until.timeIntervalSince(aside.since) == 7 * 86_400)
+    }
+
+    @Test func savedEntriesHoldValuesAndWholeMessages() throws {
+        let state = try fixture("state-entries", as: SavedState.self)
+        let tick = try #require(state.containers.first?.entries?.first)
+        #expect(tick.key.isEmpty && tick.value.array?.count == 2)
+        let held = try #require(state.containers.first { $0.name == "held" }?.entries?.first)
+        #expect(held.value["type"] == "Tick" && held.value["content"]?["Count"] == 1)
+    }
+
+    @Test func machinesSayWhereTheyAreAndWhoLoadedTheirModel() throws {
+        let list = try fixture("machines", as: MachineList.self)
+        #expect(list.store == "this daemon" && !list.isShared)
+        #expect(list.machines.map(\.name) == ["hall", "porch"])
+        #expect(list.machines.allSatisfy { $0.model == "Lamp" && $0.moves > 0 })
+        let loader = try #require(list.models.first?.loadedBy)
+        #expect(loader.pipeline == "lamps" && loader.daemon?.count == 36)
+        #expect(MachineModel(name: "x", by: "on and on on ash.local").loadedBy == .init(pipeline: "on and on", daemon: "ash.local"))
+    }
+
     // MARK: Groups
 
     private func groupStatus(_ name: String) throws -> GroupStatus {

@@ -293,6 +293,8 @@ enum MessageDrag {
 struct JSONTree: View {
     let value: JSONValue
     var label: String?
+    /// What an object or array comes to in a line, beside its label instead of how many it holds.
+    var summary: String?
 
     var body: some View {
         switch value {
@@ -302,7 +304,7 @@ struct JSONTree: View {
                     JSONTree(value: object[key] ?? .null, label: key).padding(.leading, 8)
                 }
             } label: {
-                Text(label.map { "\($0)  {\(object.count)}" } ?? "{\(object.count)}").font(.caption.monospaced())
+                heading("{\(object.count)}")
             }
             .disclosureGroupStyle(TreeStyle(startsOpen: label == nil))
         case .array(let array):
@@ -311,7 +313,7 @@ struct JSONTree: View {
                     JSONTree(value: item, label: "\(index)").padding(.leading, 8)
                 }
             } label: {
-                Text(label.map { "\($0)  [\(array.count)]" } ?? "[\(array.count)]").font(.caption.monospaced())
+                heading("[\(array.count)]")
             }
             .disclosureGroupStyle(TreeStyle(startsOpen: false))
         default:
@@ -321,6 +323,10 @@ struct JSONTree: View {
             }
             .font(.caption.monospaced())
         }
+    }
+
+    private func heading(_ count: String) -> some View {
+        Text([label, summary ?? count].compactMap { $0 }.joined(separator: "  ")).font(.caption.monospaced()).lineLimit(1)
     }
 }
 

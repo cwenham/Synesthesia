@@ -1,0 +1,73 @@
+{
+  "pipeline": "lamps",
+  "folder": "/home/meep/.meep/state/lamps",
+  "running": true,
+  "containers": [
+    {
+      "module": 1,
+      "verb": "Interval",
+      "inflection": "Interval",
+      "name": "tick",
+      "count": 1,
+      "bytes": 27,
+      "version": 98,
+      "changed": "2026-12-24T11:02:52.704043Z",
+      "kind": "value"
+    },
+    {
+      "module": 5,
+      "verb": "Changed",
+      "inflection": "Changed",
+      "name": "values",
+      "count": 5,
+      "bytes": 235,
+      "version": 98,
+      "changed": "2026-12-24T11:02:52.704043Z",
+      "shape": "value=msg.Count; by=msg.Count % 5",
+      "kind": "map"
+    },
+    {
+      "module": 6,
+      "verb": "Expect",
+      "inflection": "Expect",
+      "name": "keys",
+      "count": 4,
+      "bytes": 4112,
+      "version": 98,
+      "changed": "2026-12-24T11:02:52.704043Z",
+      "shape": "by=msg.Count % 4; after=; quiet",
+      "kind": "map"
+    },
+    {
+      "module": 8,
+      "verb": "Interval",
+      "inflection": "Interval",
+      "name": "tick",
+      "count": 1,
+      "bytes": 27,
+      "version": 87,
+      "changed": "2026-12-24T11:02:52.704043Z",
+      "kind": "value"
+    }
+  ],
+  "setAside": [
+    {
+      "since": "2026-12-24T11:02:51.192312Z",
+      "until": "2026-12-31T11:02:51.192312Z",
+      "containers": [
+        {
+          "module": 8,
+          "verb": "Batch",
+          "inflection": "Batch",
+          "name": "held",
+          "count": 161,
+          "bytes": 150971,
+          "version": 96,
+          "changed": "2026-12-24T11:02:51.240816Z"
+        }
+      ]
+    }
+  ],
+  "snapshot": "2026-12-24T11:02:51.240816Z",
+  "notices": []
+}

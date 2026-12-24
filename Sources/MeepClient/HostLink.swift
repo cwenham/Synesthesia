@@ -45,6 +45,14 @@ public protocol HostLink: Sendable {
     /// subscription to it, so ask every few seconds. Daemons from before groups answer 404.
     func group() async throws -> GroupStatus
 
+    /// What a pipeline has saved, with every entry when `contents` is true. The daemon writes a running pipeline's state
+    /// before it answers, so ask only while it's shown. Refused (403) without ``StatePermission/read``; 404 when it has
+    /// saved nothing and isn't running.
+    func savedState(of pipeline: String, contents: Bool) async throws -> SavedState
+
+    /// The daemon's state machines, or its group's.
+    func machines() async throws -> MachineList
+
     /// Closes the link. Streams end, and waiting requests fail.
     func close() async
 }
