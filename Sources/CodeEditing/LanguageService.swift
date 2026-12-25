@@ -22,8 +22,8 @@ public final class LanguageService {
     public private(set) var state: State = .idle
     /// What the running server can do.
     public private(set) var capabilities: ServerCapabilities?
-    /// The version of Meep the server is part of, whose verbs and C# it describes, once known.
-    public private(set) var version: MeepVersion?
+    /// The build of Meep the server is part of, whose verbs and C# it describes, once known.
+    public private(set) var build: MeepBuild?
     @ObservationIgnored private let findVersion: @Sendable () async -> MeepVersion?
     @ObservationIgnored private var learning: Task<Void, Never>?
 
@@ -80,10 +80,11 @@ public final class LanguageService {
         try await perform { try await $0.verbs(uri) }
     }
 
-    /// Waits for the running server's version, if it's still being found.
-    public func learnVersion() async -> MeepVersion? {
+    /// The server's build, started if it isn't running, once that's found.
+    public func learnBuild() async -> MeepBuild? {
+        try? await perform { _ in }
         await learning?.value
-        return version
+        return build
     }
 
     /// Stops the server, as the app quits.
@@ -126,8 +127,9 @@ public final class LanguageService {
         failedAt = nil
         capabilities = await started.capabilities
         learning = Task { [weak self, findVersion] in
-            let found = if let said = await started.version { said as MeepVersion? } else { await findVersion() }
-            if let self, self.server === started { self.version = found }
+            // One from before Meep2 2497ba4 doesn't say, so `meep --version` is asked.
+            let found = if let said = await started.build { said as MeepBuild? } else { await findVersion().map { MeepBuild($0) } }
+            if let self, self.server === started { self.build = found }
         }
         state = .running
         listen(to: started)

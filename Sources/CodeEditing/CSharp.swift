@@ -50,6 +50,30 @@ public struct CSharpText: Sendable, Equatable {
         return TypeSpan(declaration: chosen.line, first: leadingLine(above: chosen.line), last: closingLine(after: chosen.index) ?? chosen.line)
     }
 
+    /// The line, from 0, that names the member of the type at `span` whose code `line` is in: a method's own, above its
+    /// body, for a line a PDB gives, which is that of the method's first code. Nil when `line` is in none.
+    public func memberLine(holding line: Int, in span: TypeSpan) -> Int? {
+        var depth = 0
+        // The first method named in the member being read: its own name, since what it calls comes after.
+        var named: Int?
+        for token in tokens {
+            let at = lines.line(at: token.range.lowerBound)
+            guard at >= span.declaration else { continue }
+            if at > min(line, span.last) { return nil }
+            if depth == 1, named == nil, token.kind == .method { named = at }
+            if at == line, let named { return named }
+            switch token.kind {
+            case .open: depth += 1
+            case .close:
+                depth -= 1
+                if depth == 1 { named = nil }
+            case .semicolon where depth == 1: named = nil
+            default: break
+            }
+        }
+        return nil
+    }
+
     /// `Meep2.Modules.Fetch+Http`1` as it's written in C#: `Http`.
     public static func shortName(_ className: String) -> String {
         var name = Substring(className)

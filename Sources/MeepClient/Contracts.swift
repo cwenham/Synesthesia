@@ -6,8 +6,12 @@ import Foundation
 /// What the daemon says about itself, and what the asking client may do.
 public struct DaemonInfo: Codable, Sendable, Equatable {
     public var version: String
+    /// The commit it was built from, in full, and whether it was built with changes that weren't in it. Nil from daemons
+    /// older than Meep2 2497ba4, and from one built without git.
+    public var commit: String?
+    public var uncommitted: Bool?
     /// Which build of Meep it is, if its version says.
-    public var build: MeepVersion? { MeepVersion(version) }
+    public var build: MeepBuild? { MeepBuild(version: version, commit: commit, uncommitted: uncommitted) }
     public var processId: Int
     public var socket: String
     /// The `meep.daemon.*` permissions the client holds: `meep.daemon.observe`, `.inject` and `.control`, or fewer
@@ -35,9 +39,11 @@ public struct DaemonInfo: Codable, Sendable, Equatable {
     public init(
         version: String, processId: Int, socket: String, permissions: [String], client: String? = nil, pipelines: [String],
         id: String? = nil, names: [String]? = nil, addresses: [String]? = nil, listening: [ListenAddress]? = nil,
-        sending: [SendAddress]? = nil, clock: Int64? = nil
+        sending: [SendAddress]? = nil, clock: Int64? = nil, commit: String? = nil, uncommitted: Bool? = nil
     ) {
         self.version = version
+        self.commit = commit
+        self.uncommitted = uncommitted
         self.processId = processId
         self.socket = socket
         self.permissions = permissions
@@ -284,6 +290,7 @@ public struct ModuleDetail: Codable, Sendable, Equatable {
 
 /// A module's counts since its pipeline started. All are cumulative except ``queued``.
 public struct ModuleStats: Codable, Sendable, Equatable {
+    /// Messages that reached it, those its gate refused among them from Meep2 2497ba4; before, only ``denied`` had those.
     public var received: Int64
     public var handled: Int64
     /// New messages and errors it emitted, not counting those it passed on unchanged.
@@ -607,6 +614,10 @@ public struct TappedMessage: Codable, Sendable, Equatable, Identifiable {
     public var created: Date
     /// The module that made it, as the daemon names modules: its name, or its verb and number.
     public var emittedBy: String?
+    /// That module's key, when it's one of this pipeline's. Nil from daemons older than Meep2 3350f29.
+    public var module: String?
+    /// Where that module is, when it's another pipeline's.
+    public var from: MessageOrigin?
     public var expires: String?
     public var leases: [String]?
     /// Its public properties, with long text cut short and nesting stopped after a few levels.
@@ -619,23 +630,30 @@ public struct TappedMessage: Codable, Sendable, Equatable, Identifiable {
         public var id: String
         public var created: Date
         public var emittedBy: String?
+        /// The key of the module that made it, or where that module is, as for the message itself.
+        public var module: String?
+        public var from: MessageOrigin?
 
-        public init(type: String, id: String, created: Date, emittedBy: String? = nil) {
+        public init(type: String, id: String, created: Date, emittedBy: String? = nil, module: String? = nil, from: MessageOrigin? = nil) {
             self.type = type
             self.id = id
             self.created = created
             self.emittedBy = emittedBy
+            self.module = module
+            self.from = from
         }
     }
 
     public init(
-        type: String, id: String, created: Date, emittedBy: String? = nil, expires: String? = nil, leases: [String]? = nil,
-        content: JSONValue? = nil, fam: [Ancestor]? = nil
+        type: String, id: String, created: Date, emittedBy: String? = nil, module: String? = nil, from: MessageOrigin? = nil,
+        expires: String? = nil, leases: [String]? = nil, content: JSONValue? = nil, fam: [Ancestor]? = nil
     ) {
         self.type = type
         self.id = id
         self.created = created
         self.emittedBy = emittedBy
+        self.module = module
+        self.from = from
         self.expires = expires
         self.leases = leases
         self.content = content

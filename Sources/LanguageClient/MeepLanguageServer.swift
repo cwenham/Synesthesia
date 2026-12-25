@@ -11,8 +11,8 @@ public actor MeepLanguageServer {
     public let connection: LanguageServerConnection
     /// What the server said it can do when it started.
     public private(set) var capabilities = ServerCapabilities()
-    /// The version of Meep it's part of, if it said when it started. Meep2 gives only its name so far (prompt 9).
-    public private(set) var version: MeepVersion?
+    /// The build of Meep it's part of, if it said when it started, as one from Meep2 2497ba4 or later does.
+    public private(set) var build: MeepBuild?
     /// Each document's last semantic tokens, for asking only for what changed.
     private var tokens: [String: SemanticTokens] = [:]
 
@@ -51,7 +51,7 @@ public actor MeepLanguageServer {
         guard let result = try await connection.request("initialize", parameters, as: InitializeResult.self) else {
             throw LanguageServerError.unreadable("The language server's answer to initialize was empty.")
         }
-        version = result.serverInfo?.version.flatMap { MeepVersion($0) }
+        build = result.serverInfo.flatMap { MeepBuild(version: $0.version, commit: $0.commit, uncommitted: $0.uncommitted) }
         let given = result.capabilities
         capabilities = ServerCapabilities(
             legend: given.semanticTokensProvider?.legend,
@@ -226,6 +226,9 @@ struct InitializeResult: Decodable, Sendable {
 
     struct ServerInfo: Decodable, Sendable {
         var version: String?
+        /// The commit it was built from, from Meep2 2497ba4.
+        var commit: String?
+        var uncommitted: Bool?
     }
 
     struct Capabilities: Decodable, Sendable {

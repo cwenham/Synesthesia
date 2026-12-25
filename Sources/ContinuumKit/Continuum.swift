@@ -115,6 +115,8 @@ public final class MeepHost: Identifiable {
     public internal(set) var group: GroupStatus?
     /// Where its state machines are, as last read: they're asked for only while they're shown.
     public let machines = LastRead<MachineList>()
+    /// Its own Meep's verbs, by the pipeline they were asked for, or "" for all it has: see ``verbs(for:)``.
+    @ObservationIgnored var verbsKept: [String: KeptVerbs] = [:]
     /// The Continuum it's in, whose other hosts may be members of its group.
     @ObservationIgnored weak var continuum: Continuum?
     /// How far its clock is ahead of this Mac's, in seconds, estimated from when its updates arrive.

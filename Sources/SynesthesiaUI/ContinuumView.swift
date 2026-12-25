@@ -734,7 +734,8 @@ struct HostsTable: View {
             .width(min: 60, ideal: 100)
             TableColumn("Meep") { host in
                 Text(host.info?.build?.description ?? "—").monospacedDigit().foregroundStyle(.secondary)
-                    .help("The version of Meep it runs. Hosts with different versions run different builds.")
+                    .help((host.info?.build).map { "Meep \($0.inFull). Hosts with different versions, or the same one at different commits, run different builds." }
+                        ?? "The version of Meep it runs, which it hasn't said")
             }
             .width(min: 50, ideal: 60)
             TableColumn("Pipelines") { host in Text("\(host.pipelines.count)").monospacedDigit() }

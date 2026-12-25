@@ -14,7 +14,7 @@ extension ContinuumTools {
     static func readInflectionSource(_ viewer: Viewer) -> Tool {
         Tool(
             name: "read_inflection_source", title: "Read an inflection's C#",
-            description: "The C# behind a verb: the inflection a module runs (give the module's address), or one you name, such as Fetch.HTTP. Says where the C# came from (the file on this Mac, or its SourceLink address at the commit Meep was built from, read over HTTPS), and gives its class with its documentation and attributes, with line numbers, or the whole file with whole set. Gives the handling times of every module in the Continuum that runs it, merged (median, 99th percentile, mean, fastest, slowest), then each module's, asking hosts for them if they haven't come. Lists the verb's other inflections with where each is. Modules on other hosts are shown this Mac's copy of Meep's source, which may not be exactly what they run.",
+            description: "The C# behind a verb: the inflection a module runs (give the module's address), or one you name, such as Fetch.HTTP. For a module on another host, or one here whose daemon runs another build, it's the C# that host really runs, when its daemon says where that is; otherwise this Mac's copy, and the note says how it may differ. Says where the C# came from (the file on this Mac, or its SourceLink address at the commit Meep was built from, read over HTTPS), and gives its class with its documentation and attributes, with line numbers, or the whole file with whole set. Gives the handling times of every module in the Continuum that runs it, merged (median, 99th percentile, mean, fastest, slowest), then each module's, asking hosts for them if they haven't come. handlerLine is where the method that handles each message, or runs a source, is declared. Lists the verb's other inflections with where each is.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -120,6 +120,8 @@ extension ContinuumTools {
         if let className = code.entry.class { entry["class"] = .string(className) }
         if let plugin = code.entry.plugin { entry["plugin"] = .string(plugin) }
         if let line = code.declarationLine { entry["line"] = .number(line) }
+        if let line = code.handlerLine { entry["handlerLine"] = .number(line) }
+        if code.isHosts { entry["whatTheHostRuns"] = .bool(code.hostsProblem == nil) }
         switch code.outcome {
         case .loaded(let file)?:
             switch file.origin {
@@ -217,11 +219,11 @@ extension ContinuumTools {
         return .object(entry)
     }
 
-    /// Which Meep the C# is from and which the module's host runs, as far as they're known, and what that means.
+    /// Which Meep this Mac has and which the module's host runs, as far as they're known, and what that means for the C#.
     static func describeBuilds(of level: CodeLevel) -> [String: JSONValue] {
         var entry: [String: JSONValue] = [:]
-        if let build = level.build { entry["meepOnThisMac"] = .string(build.description) }
-        if let build = level.hostBuild { entry["meepOnItsHost"] = .string(build.description) }
+        if let build = level.build { entry["meepOnThisMac"] = .string(build.inFull) }
+        if let build = level.hostBuild { entry["meepOnItsHost"] = .string(build.inFull) }
         if let note = level.note { entry["note"] = .string(note.text) }
         return entry
     }

@@ -99,15 +99,17 @@ final class SourceTextCoordinator: NSObject {
         appliedReveal = nil
     }
 
-    /// Brings the class into view, its documentation at the top if it fits, and flashes its declaration's line.
+    /// Brings the class into view, its documentation at the top if it fits, or its handler, a few lines down, and flashes
+    /// the line that declares it.
     func reveal(_ request: Int) {
-        guard request != appliedReveal, let textView, let text = textShown, let line = inflection.declarationLine else { return }
+        let handler = code.revealed == .handler ? inflection.handlerLine : nil
+        guard request != appliedReveal, let textView, let text = textShown, let line = handler ?? inflection.declarationLine else { return }
         // Laid out first, or there's nowhere to scroll to.
         guard textView.window != nil else { return }
         appliedReveal = request
         let declaration = text.lines.range(ofLine: line - 1)
-        let first = text.lines.range(ofLine: inflection.span?.first ?? line - 1)
-        textView.scrollToTop(offset: first.lowerBound, keeping: declaration.lowerBound)
+        let top = handler.map { max(0, $0 - 4) } ?? inflection.span?.first ?? line - 1
+        textView.scrollToTop(offset: text.lines.range(ofLine: top).lowerBound, keeping: declaration.lowerBound)
         textView.setSelectedRange(NSRange(location: declaration.lowerBound, length: 0))
         textView.showFindIndicator(for: NSRange(location: declaration.lowerBound, length: declaration.count))
         scrolled()

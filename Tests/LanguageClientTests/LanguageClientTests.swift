@@ -179,16 +179,18 @@ struct LanguageServerTests {
     }
 
     @Test func itsVersionIsTheOneItGivesOrTheProgramsOwn() async throws {
-        // Meep2 gives its name alone so far.
+        // Before Meep2 2497ba4, it gave its name alone.
         let (server, _, running) = try await start()
         defer { running.cancel() }
-        #expect(await server.version == nil)
+        #expect(await server.build == nil)
         let (client, end) = MemoryStream.pair()
         let script = ScriptedServer(end)
-        await script.answer("initialize", with: ["capabilities": [:], "serverInfo": ["name": "meep", "version": "2.0.61"]])
+        await script.answer("initialize", with: ["capabilities": [:], "serverInfo": [
+            "name": "meep", "version": "2.0.74", "commit": "bdef38aad95954b27b18a6516d706f7444e497f2", "uncommitted": false,
+        ]])
         let telling = Task { await script.run() }
         defer { telling.cancel() }
-        #expect(try await MeepLanguageServer.start(over: client).version?.description == "2.0.61")
+        #expect(try await MeepLanguageServer.start(over: client).build?.inFull == "2.0.74 at bdef38a")
 
         #if os(macOS)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("synesthesia-version-\(UUID().uuidString.prefix(8))")

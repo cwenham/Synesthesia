@@ -5,6 +5,7 @@ import MeepClient
 import Simulation
 import Testing
 import TestSupport
+import Transport
 @testable import ContinuumKit
 @testable import CodeEditing
 
@@ -163,6 +164,18 @@ struct CSharpTests {
         #expect(file!.declaration > http!.last)
     }
 
+    @Test func findsTheMethodALineIsIn() throws {
+        let code = CSharpText(CodeFixtures.fetchSource)
+        let http = try #require(code.span(ofClass: "HttpFetch", near: 18))
+        // Its own line, as a catalogue with the file gives it, and one within its body, as a daemon without it does.
+        #expect(code.memberLine(holding: 32, in: http) == 32 && code.memberLine(holding: 37, in: http) == 32)
+        #expect(code.memberLine(holding: 100, in: http) == 32 || code.memberLine(holding: 100, in: http).map { code.line($0).contains("(") } == true)
+        // Between two methods is in neither, and outside the class is in none.
+        #expect(code.memberLine(holding: 28, in: http) == nil && code.memberLine(holding: 212, in: http) == nil)
+        let file = try #require(code.span(ofClass: "FileFetch", near: 212))
+        #expect(code.memberLine(holding: 230, in: file) == 225)
+    }
+
     @Test func findsAClassThatMovedSinceMeepWasBuilt() {
         // Lines added above it since the PDB was written: it's found by name, nearest where it was.
         let moved = String(repeating: "// new line\n", count: 7) + CodeFixtures.fetchSource
@@ -315,7 +328,7 @@ struct CodeLevelTests {
         let host = continuum.add(host: "sim", title: "Lab", kind: .simulated)
         host.info = try await SimulatedHost(name: "sim", latency: .zero, version: version).info()
         let level = CodeLevel(subject: subject, continuum: continuum)
-        level.build = MeepVersion("2.0.60")
+        level.build = MeepVersion("2.0.60").map { MeepBuild($0) }
         let fetcher = FakeSourceFetcher([SourceLibraryTests.address: CodeFixtures.fetchSource])
         await level.load(catalogue: CodeFixtures.verbs, library: SourceLibrary(cache: nil, fetcher: fetcher))
         return level
@@ -337,6 +350,89 @@ struct CodeLevelTests {
         #expect(stale.note?.text.hasSuffix("If Meep has been updated since This Mac started, restarting it runs the new one.") == true)
         #expect(try await level(on: "2.0.60", fetchModule()).note == nil)
         #expect(try await level(on: "simulated", fetchModule()).note == nil)
+    }
+
+    // MARK: A host's own C#
+
+    private static let hostsAddress = SourceLibraryTests.address.replacingOccurrences(of: "810c2fcd6e5d13f61424baea5d67bab16714b02a", with: "bdef38aad95954b27b18a6516d706f7444e497f2")
+    /// The host's `Fetch.cs` is a line longer at the top than this Mac's.
+    private static let hostsSource = "// What the host runs.\n" + CodeFixtures.fetchSource
+
+    /// The fixture's catalogue as a daemon gives it: no files, their paths in the repository, SourceLink at its own commit,
+    /// and the lines of each method's first code.
+    private static var hostsCatalogue: [VerbEntry] {
+        CodeFixtures.verbs.filter { $0.verb == "Fetch" }.map { entry in
+            var entry = entry
+            entry.source = VerbEntry.Source(path: "src/Meep2.Modules/Fetch.cs", line: entry.source?.line.map { $0 + 1 }, handler: entry.inflection == "HTTP" ? 38 : 231, url: hostsAddress)
+            return entry
+        }
+    }
+
+    /// A level on a module of a followed host whose daemon gives its own catalogue, with this Mac's Meep at 2.0.60.
+    private func followed(
+        as kind: MeepHost.Kind = .remote(SSHTarget(destination: "lab")), catalogue: [VerbEntry]? = hostsCatalogue, plugin: String? = nil,
+        here: [VerbEntry]? = nil, github: FakeSourceFetcher? = nil
+    ) async throws -> CodeLevel {
+        let continuum = Continuum()
+        let host = continuum.add(host: "sim", title: "Lab", kind: kind)
+        let link = SimulatedHost(name: "sim", latency: .milliseconds(1), version: "2.0.74", commit: "bdef38aad95954b2", catalogue: catalogue)
+        let session = HostSession(host: host, settings: .init(replanEvery: .milliseconds(50), rateScale: 1)) { link }
+        session.start()
+        defer { session.stop() }
+        try await waitFor { host.info != nil && host.pipeline("orders")?.graph != nil }
+        let level = CodeLevel(subject: fetchModule(isHere: !host.isElsewhere, plugin: plugin), continuum: continuum)
+        let build = MeepBuild(version: "2.0.60", commit: "810c2fcd6e5d13f6", uncommitted: false)
+        level.build = build
+        let hosts = await host.verbs(for: plugin == nil ? nil : host.pipeline("orders"), unlessThoseOf: build)
+        let fetcher = github ?? FakeSourceFetcher([Self.hostsAddress: Self.hostsSource, SourceLibraryTests.address: CodeFixtures.fetchSource])
+        await level.load(catalogue: here ?? CodeFixtures.verbs(filesIn: CodeFixtures.temporaryFolder()), hosts: hosts, library: SourceLibrary(cache: nil, fetcher: fetcher))
+        return level
+    }
+
+    @Test(.simulatedHosts) func anotherHostsOwnCSharpIsShown() async throws {
+        let level = try await followed()
+        let shown = try #require(level.shownCode)
+        #expect(shown.isHosts && shown.hostsProblem == nil && shown.text?.text == Self.hostsSource)
+        #expect(shown.originText == "GitHub at bdef38a, from its SourceLink")
+        // Its lines are the host's, and its handler is where the method is named, not where its code starts.
+        #expect(shown.declarationLine == 20 && shown.handlerLine == 34)
+        #expect(level.note == CodeLevel.Note(text: "This is the C# Lab runs, from Meep 2.0.74 at bdef38a.", mayDiffer: false))
+        #expect(shown.localPath == nil && shown.fileName == "Fetch.cs")
+    }
+
+    @Test(.simulatedHosts) func aDaemonHereThatMissedAnUpdateShowsWhatItStillRuns() async throws {
+        let level = try await followed(as: .simulated)
+        #expect(level.shownCode?.text?.text == Self.hostsSource)
+        #expect(level.note?.text == "This is the C# This Mac runs, from Meep 2.0.74 at bdef38a. This Mac has 2.0.60 at 810c2fc: restarting This Mac runs that.")
+    }
+
+    @Test(.simulatedHosts) func whenItCantBeReadThisMacsCopyStandsIn() async throws {
+        // GitHub has only this Mac's commit, as before the host's is pushed.
+        let level = try await followed(github: FakeSourceFetcher([SourceLibraryTests.address: CodeFixtures.fetchSource]))
+        let shown = try #require(level.shownCode)
+        #expect(shown.text?.text == CodeFixtures.fetchSource && shown.declarationLine == 19)
+        #expect(shown.hostsProblem?.canRetry == true)
+        #expect(level.note?.mayDiffer == true && level.note?.text.contains("this is the C# of this Mac's 2.0.60 at 810c2fc") == true)
+        #expect(level.note?.text.contains("What it runs couldn't be read.") == true)
+    }
+
+    @Test(.simulatedHosts) func theSameTextHereCanBeOpened() async throws {
+        let folder = CodeFixtures.temporaryFolder()
+        try Self.hostsSource.write(to: folder.appendingPathComponent("Fetch.cs"), atomically: true, encoding: .utf8)
+        let level = try await followed(here: CodeFixtures.verbs(filesIn: folder))
+        #expect(level.shownCode?.localPath == folder.appendingPathComponent("Fetch.cs").path)
+        #expect(level.shownCode?.originText == "GitHub at bdef38a, from its SourceLink", "it's still the host's that was read")
+    }
+
+    @Test(.simulatedHosts) func aPluginOnlyTheHostHasIsShown() async throws {
+        let theirs = Self.hostsCatalogue.map { var entry = $0; entry.plugin = "Lab"; return entry }
+        let level = try await followed(catalogue: theirs, plugin: "Lab")
+        #expect(level.state == .ready && level.shownCode?.text?.text == Self.hostsSource)
+        #expect(level.note?.text == "This is the C# Lab runs, from its plugin Lab.")
+        // One without its PDB says so, rather than that it isn't here.
+        let bare = theirs.map { var entry = $0; entry.source = nil; return entry }
+        #expect(try await followed(catalogue: bare, plugin: "Lab").shownCode?.outcome == .unavailable(.noLocation(plugin: "Lab")))
+        #expect(try await followed(catalogue: nil, plugin: "Lab").state == .failed(.pluginNotHere(plugin: "Lab", host: "Lab")), "an older daemon")
     }
 
     @Test func aVerbThisMacDoesntKnowMayBeTheBuilds() async throws {
@@ -501,7 +597,7 @@ struct LiveBuildTests {
         let (there, here) = (try #require(level.hostBuild), try #require(level.build))
         print("The daemon runs \(there), and \(meep) is \(here): \(level.note?.text ?? "nothing to say")")
         if level.shownCode?.text != nil {
-            #expect(level.note?.mayDiffer == (MeepVersion.compare(there, here) != .same))
+            #expect(level.note?.mayDiffer == (MeepBuild.compare(there, here) != .same))
         }
         await service.stop()
     }

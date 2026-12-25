@@ -153,7 +153,7 @@ struct SampleMenu: View {
 }
 
 /// A message a probe saw: its type, when, and the module that made it; opened, its content as a tree and its
-/// ancestors, each of which picks out the module that made it.
+/// ancestors, each of which picks out the module that made it, on whichever host that is.
 struct MessageRow: View {
     let message: TappedMessage
     let stage: PipelineStage
@@ -194,30 +194,12 @@ struct MessageRow: View {
                     JSONTree(value: content).padding(.leading, 16)
                 }
                 if let fam = message.fam, !fam.isEmpty {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("fam").font(.caption).foregroundStyle(.secondary)
-                        ForEach(Array(fam.enumerated()), id: \.offset) { _, ancestor in
-                            if ancestor.isFromModule {
-                                let maker = maker(of: ancestor)
-                                if case .module(let key) = maker {
-                                    Button("\(ancestor.type) from \(ancestor.emittedBy ?? "")") { stage.select([key]) }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .help("Pick out the module that made it")
-                                } else {
-                                    Text("\(ancestor.type) from \(ancestor.emittedBy ?? "")")
-                                        .font(.caption).padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
-                                        .help(Self.whyNotPicked(maker, name: ancestor.emittedBy ?? ""))
-                                }
-                            } else {
-                                // The pipeline's own verification, or a client's: Meep2's, not a module's.
-                                Text("\(ancestor.type)\(ancestor.maker.map { " from " + $0 } ?? "")")
-                                    .font(.caption).padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
-                                    .help(ancestor.emittedBy == "Client"
-                                        ? "Messages sent in by a client descend from its credential's verification, and hold what it holds"
-                                        : "Every message from a source descends from the pipeline's own verification, which holds what the pipeline does")
+                        // One to a line: a place on another host makes them long.
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(fam.enumerated()), id: \.offset) { _, ancestor in
+                                AncestorMark(ancestor: ancestor, maker: maker(of: ancestor), stage: stage)
                             }
                         }
                     }
@@ -228,16 +210,84 @@ struct MessageRow: View {
         .padding(.vertical, 2)
     }
 
-    /// The module the daemon names as having made an ancestor, as far as its name can tell.
+    /// The module that made an ancestor, as its daemon says, or for an older one, as far as its name can tell.
     private func maker(of ancestor: TappedMessage.Ancestor) -> MessageMaker {
-        guard let name = ancestor.emittedBy, let tapped, let graph = stage.pipeline.graph else { return .unknown }
-        return graph.maker(called: name, ofMessagesFrom: tapped)
+        guard let tapped, let graph = stage.pipeline.graph else { return .unknown }
+        return graph.maker(of: ancestor, tappedAt: tapped)
+    }
+
+    static let time: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+}
+
+/// One of a message's ancestors, named by its type and the module that made it: a button that picks the module out, here
+/// or on the host it's on, or when it can't be, why not on hover.
+struct AncestorMark: View {
+    let ancestor: TappedMessage.Ancestor
+    let maker: MessageMaker
+    let stage: PipelineStage
+    @Environment(\.workspace) private var workspace
+
+    var body: some View {
+        let name = ancestor.emittedBy ?? ""
+        let place = place
+        let text = Self.text(for: ancestor, in: place)
+        switch maker {
+        case .elsewhere(let origin):
+            if let workspace, let address = workspace.continuum.address(of: origin) {
+                button(text, help: address.module == nil
+                    ? "Show \(place ?? ""), which it came from" : "Go to \(place ?? ""), and pick out the module that made it") { workspace.pickOut(address) }
+            } else {
+                mark(text, help: Self.whyNotPicked(maker, name: ancestor.isFromModule ? name : "Meep"))
+            }
+        case _ where !ancestor.isFromModule:
+            // The pipeline's own verification, or a client's: Meep2's, not a module's.
+            mark(text, help: name == "Client"
+                ? "Messages sent in by a client descend from its credential's verification, and hold what it holds"
+                : "Every message from a source descends from the pipeline's own verification, which holds what the pipeline does")
+        case .module(let key):
+            button(text, help: "Pick out the module that made it") { stage.select([key]) }
+        default:
+            mark(text, help: Self.whyNotPicked(maker, name: name))
+        }
+    }
+
+    /// The other pipeline it was made in, and its host, if it was.
+    private var place: String? {
+        guard case .elsewhere(let origin) = maker else { return nil }
+        return workspace?.continuum.place(of: origin) ?? "another pipeline"
+    }
+
+    /// What it is, who made it, and where, if that was in another pipeline: `Tick from Beds, in greenhouse on Lab`.
+    static func text(for ancestor: TappedMessage.Ancestor, in place: String?) -> String {
+        "\(ancestor.type)\(ancestor.maker.map { " from " + $0 } ?? "")\(place.map { ", in " + $0 } ?? "")"
+    }
+
+    private func button(_ text: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(text).lineLimit(1).truncationMode(.middle) }.buttonStyle(.bordered).controlSize(.mini).help("\(help): \(text)")
+    }
+
+    private func mark(_ text: String, help: String) -> some View {
+        Text(text)
+            .lineLimit(1).truncationMode(.middle)
+            .font(.caption).padding(.horizontal, 5).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
+            .help(help)
     }
 
     /// Why an ancestor's maker can't be picked out on the canvas.
     static func whyNotPicked(_ maker: MessageMaker, name: String) -> String {
         switch maker {
         case .module: ""
+        case .elsewhere(let origin) where origin.isRecorded:
+            "\(name) made it in the pipeline that was recorded, which may have changed since"
+        case .elsewhere(let origin) where origin.daemon == nil || origin.pipeline == nil:
+            "\(name) made it in another pipeline, which didn't say which it is"
+        case .elsewhere:
+            "\(name) made it in a pipeline that isn't running on a host followed here"
         case .severalModules:
             "More than one module here is called \(name), and the message doesn't say which made it"
         case .maybeElsewhere:
@@ -246,12 +296,6 @@ struct MessageRow: View {
             "No module it can have come through is called \(name) now"
         }
     }
-
-    static let time: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        return formatter
-    }()
 }
 
 /// A refusal's permissions and reasons, one to a line, as a `PermissionDenied` gives them.

@@ -132,6 +132,17 @@ struct CredentialViewsTests {
         #expect(HTTPSDraft(draft.target).usesFile)
     }
 
+    @Test func autoCanLeaveTheAddressForTheDaemonToGive() async throws {
+        var draft = HTTPSDraft()
+        #expect(draft.autoTarget?.address == "" && draft.target == nil, "Manual still needs one")
+        draft.address = "https://pi.local:7380"
+        #expect(draft.autoTarget == draft.target && draft.target != nil)
+        draft.address = "pi.local"
+        #expect(draft.autoTarget == nil, "one that's typed has to be an address")
+        let form = Form { HTTPSFields(draft: .constant(HTTPSDraft()), addressOnly: true, findsAddress: true) }.formStyle(.grouped).frame(width: 540)
+        #expect(try await draw(form, name: "tls-auto-address") > 40)
+    }
+
     @Test func autoAsksForWhatTheCredentialShouldHold() {
         var auto = AutoDraft(SSHTarget(destination: "pi@lab", meepCommand: "MEEP_HOME=~/m meep"))
         #expect(auto.permissions == [.observe])

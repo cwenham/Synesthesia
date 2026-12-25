@@ -1,7 +1,8 @@
 import Foundation
 
 /// A version of Meep, as a daemon or `meep` gives it: `2.0.60`, where the last number counts the merges to Meep2's
-/// `main`, or on another branch its commits. So different versions are different builds, but two builds can share one.
+/// `main`, or on another branch its commits. So different versions are different builds, but two builds can share one:
+/// ``MeepBuild`` tells those apart by their commits.
 public struct MeepVersion: Sendable, Hashable, CustomStringConvertible {
     public let description: String
 
@@ -38,5 +39,61 @@ public struct MeepVersion: Sendable, Hashable, CustomStringConvertible {
         if one.isBeforeNumbering != other.isBeforeNumbering { return .different }
         if one.isBeforeNumbering || one.isUnnumbered || other.isUnnumbered { return .unknown }
         return one == other ? .same : .different
+    }
+}
+
+extension MeepVersion {
+    /// Whether it's `other` or later, going by the numbers. False when either isn't all numbers.
+    public func isAtLeast(_ other: String) -> Bool {
+        func numbers(_ text: String) -> [Int]? {
+            let parts = text.split(separator: ".").map { Int($0) }
+            return parts.contains(nil) ? nil : parts.compactMap { $0 }
+        }
+        guard let mine = numbers(description), let theirs = numbers(other) else { return false }
+        return !mine.lexicographicallyPrecedes(theirs)
+    }
+}
+
+/// Which build of Meep a program is: its version and, from Meep2 2497ba4, the commit it was built from, which
+/// tells apart builds that share a version.
+public struct MeepBuild: Sendable, Hashable, CustomStringConvertible {
+    public let version: MeepVersion
+    /// In full. Nil from an older Meep, or one built without git.
+    public let commit: String?
+    /// Whether it was built with changes that weren't in its commit.
+    public let uncommitted: Bool
+
+    public init(_ version: MeepVersion, commit: String? = nil, uncommitted: Bool = false) {
+        self.version = version
+        self.commit = commit
+        self.uncommitted = uncommitted
+    }
+
+    /// As a daemon or a language server gives it. Nil when it gives no version, as a simulated host doesn't.
+    public init?(version: String?, commit: String?, uncommitted: Bool?) {
+        guard let version = version.flatMap({ MeepVersion($0) }) else { return nil }
+        self.init(version, commit: commit, uncommitted: uncommitted ?? false)
+    }
+
+    public var description: String { version.description }
+
+    /// With its commit, when it says: `2.0.74 at bdef38a`.
+    public var inFull: String {
+        guard let commit else { return description }
+        return "\(description) at \(commit.prefix(7))\(uncommitted ? " with uncommitted changes" : "")"
+    }
+
+    /// Whether two are the same build: by their commits when both say, and otherwise as far as their versions can tell.
+    public static func compare(_ one: MeepBuild?, _ other: MeepBuild?) -> MeepVersion.Comparison {
+        guard let one, let other else { return .unknown }
+        guard let first = one.commit, let second = other.commit else { return MeepVersion.compare(one.version, other.version) }
+        if first != second || one.uncommitted != other.uncommitted { return .different }
+        // The same commit, but each with changes nobody can see.
+        return one.uncommitted ? .unknown : .same
+    }
+
+    /// Whether it's certainly the same build: both from the same commit, with nothing changed since.
+    public func isExactly(_ other: MeepBuild?) -> Bool {
+        commit != nil && commit == other?.commit && Self.compare(self, other) == .same
     }
 }

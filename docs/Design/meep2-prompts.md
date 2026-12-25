@@ -1,5 +1,20 @@
 # Prompts for Meep2 sessions
 
+## Where it stands, 25 December 2026
+
+One session now works in both repositories, so nothing has to be handed over: something Synesthesia needs is built in Meep2 on a branch of its own, then taken up here. This is the one list of what's still open between the two. The prompts below are kept as the record of what was asked, and why.
+
+**Everything asked for is built and taken up,** in Meep2's `main` at bdef38a (2.0.74) and on `claude/meep-in-step` here ([the eighth round](meep2-december.md#the-eighth-round-in-step-with-2074)), but for these, all Meep2's to build:
+
+| Open | What it's for | When |
+|---|---|---|
+| `meep lsp` over the daemon's `/ws` (the rest of prompt 8) | the iPad, which can't start `meep lsp` | before step 11 |
+| Sampled traces (Meep2's Q219, designed in its `flows.md`) | real messages followed along the wires, rather than particles drawn from counts | when wanted; it needs a prompt of its own |
+| `meep run` joining a daemon (prompt 6) | pipelines run by hand, on the canvas | when wanted |
+| A plugin's source text from its daemon (the end of prompt 9) | the C# of a plugin without SourceLink, on another host | not advised yet (Meep2's `host-verbs.md`): source can be private |
+
+## The prompts
+
 What Synesthesia needs from Meep2, as prompts for Claude Code sessions in `~/Projects/Meep2`. Each prompt stands alone, since a session there won't have this conversation. Your answer to Q9 was to make these as each Synesthesia step needs them, so they're in that order, and each says which step needs it.
 
 Written 15 November 2026, against Meep2 at "Add a developer guide to writing verbs and inflections" (505aa54). The first two are ready to use. The later ones will need refreshing when their step comes, since Synesthesia's needs will be sharper by then.
@@ -41,13 +56,13 @@ Compared with section 10 of [architecture-round-1.md](architecture-round-1.md):
 - **7,** in Meep2 a5de139, on `main`, with the answers to Q212–221 (report: `docs/Design/Chat/flows.md` there). Synesthesia's step 8 uses it. Sampled traces for tracers (Q219) wait for a prompt of their own, after step 8.
 
 - **8, in part:** mutual TLS came with phase 7. `meep lsp` over the daemon's `/ws` isn't built.
-- **9, in part:** `version` is now `2.0.N`, which differs between builds, though without the commit. Synesthesia compares it with this Mac's and says when they differ. `GET /verbs` isn't built. What's still wanted is at the end of prompt 9.
+- **9,** the commit in Meep2 2497ba4 and `GET /verbs` in 4cde60b (report: `docs/Design/Chat/host-verbs.md` there). A plugin's source text isn't built.
+- **10,** in Meep2 bdef38a (report: `docs/Design/Chat/daemon-listener.md`). `meep trust issue` takes 2 s on a Pi 4 now, not 12, and nothing in Meep seems to have caused it.
+- **11,** in Meep2 a8d2e06.
+- **12,** in Meep2 3350f29 (report: `docs/Design/Chat/message-origins.md`).
+- **13,** and the second daemon that removed the first one's socket, in Meep2 2497ba4 (report: `docs/Design/Chat/synesthesia-asks.md`).
 
 **Not needed yet:** 6. Step 7 didn't need `meep run` to join a daemon, so it waits until it's wanted.
-
-**Found while building step 8, not needed by it:** a second daemon removes the running one's socket (below, after prompt 8).
-
-**Found while building step 10, not needed by it:** prompt 9. Step 10 shows a module on another host this Mac's copy of Meep's source, and says so, since nothing says what that host runs.
 
 Prompts 1 and 2 touch the same files (`Contracts.cs`, the daemon, the runtime's stats), so run them one after the other, not side by side.
 

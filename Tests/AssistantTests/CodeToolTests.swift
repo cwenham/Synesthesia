@@ -187,6 +187,27 @@ struct CodeToolTests {
         #expect(anywhere.content.count == 1, "nothing to compare with")
     }
 
+    /// A host here whose daemon runs another build says what it has, and that's what's described and read.
+    @Test func aHostsOwnVerbsComeBeforeThisMacs() async throws {
+        let address = SharedFixtures.sourceLink
+        let hosts = try JSONDecoder().decode([VerbEntry].self, from: Data(#"""
+            [{"verb":"Fetch","inflection":"HTTP","role":"step","kind":"inflection","parameters":[],"takes":["Message"],"emits":[],
+              "description":"The host's own Fetch.","class":"Meep2.Modules.HttpFetch",
+              "source":{"path":"src/Meep2.Modules/Fetch.cs","line":19,"handler":37,"url":"\#(address)"}}]
+            """#.utf8))
+        let viewer = try await TestViewer(slowly: true, version: "2.0.74", catalogue: hosts)
+        defer { viewer.stop() }
+        viewer.language = VerbsOnlyLanguageServer.service(version: "2.0.60")
+        viewer.sources = SourceLibrary(cache: nil, fetcher: GitHubStandIn())
+        let registry = ContinuumTools.registry(for: viewer)
+        let (json, _) = try await call(registry, "read_inflection_source", ["address": "meep://sim/orders/Prices"])
+        #expect(json?["whatTheHostRuns"] == true && json?["description"] == "The host's own Fetch.")
+        #expect(json?["handlerLine"] == 33, "where HandleAsync is named")
+        #expect(json?["meepOnItsHost"] == "2.0.74 at bdef38a")
+        let (_, verbs) = try await call(registry, "describe_verbs", ["verb": "Fetch.HTTP", "address": "meep://sim/orders"])
+        #expect(code(verbs) == "This is from the Meep Simulated runs, 2.0.74 at bdef38a.")
+    }
+
     @Test func needsALanguageServer() async throws {
         let viewer = try await TestViewer(slowly: true)
         defer { viewer.stop() }

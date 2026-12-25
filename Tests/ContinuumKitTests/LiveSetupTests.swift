@@ -6,8 +6,9 @@ import Transport
 @testable import ContinuumKit
 
 /// Setting a host up through SSH (the settings' Auto tab), when `MEEP_TEST_SETUP_SSH` names the daemon's machine,
-/// `MEEP_TEST_SETUP_MEEP` how to run its meep (with `MEEP_HOME=…` for a test copy), and `MEEP_TEST_TLS_ADDRESS` its
-/// TLS address, with `client-certificate = "required"`. It changes the host's trust store: use a test copy. It never
+/// `MEEP_TEST_SETUP_MEEP` how to run its meep (with `MEEP_HOME=…` for a test copy), and its daemon listens over TLS,
+/// with `client-certificate = "required"`. `MEEP_TEST_TLS_ADDRESS` gives its address when its meep is older than 2.0.74,
+/// which can't say. It changes the host's trust store: use a test copy. It never
 /// touches this Mac's Keychain: the client certificate is shown from memory, made into PKCS #12 with openssl.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["MEEP_TEST_SETUP_SSH"] != nil))
 struct LiveSetupTests {
@@ -17,18 +18,26 @@ struct LiveSetupTests {
         let keys = FileManager.default.temporaryDirectory.appendingPathComponent("syn-setup-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: keys) }
         let ssh = SSHTarget(destination: environment["MEEP_TEST_SETUP_SSH"] ?? "", meepCommand: environment["MEEP_TEST_SETUP_MEEP"] ?? "meep")
-        let address = try #require(environment["MEEP_TEST_TLS_ADDRESS"].flatMap(URL.init(string:)))
-        var setup = HostSetup(hostName: "pi", ssh: ssh, permissions: [.observe, .inject], keys: keys)
+        let setup = HostSetup(hostName: "pi", ssh: ssh, permissions: [.observe, .inject], keys: keys)
         let lines = Lines()
         // The credential, for Synesthesia's key in the Secure Enclave, issued by the host's meep.
         let outcome = try await setup.run { lines.add($0) }
         let identity = try outcome.credential.identity()
         #expect(identity.credential.keyID == HostSetup.keyID)
         #expect(Set(identity.credential.permissions) == ["meep.daemon.observe", "meep.daemon.inject"])
-        // The daemon's certificate, trusted as first shown.
-        setup.tls = HTTPSTarget(address: address.absoluteString)
-        var https = try #require(setup.tls)
-        try await setup.trustDaemon(&https) { lines.add($0) }
+        // The daemon's address, unless it was given, and its certificate, checked against what its meep says.
+        let listener = try await setup.listener { lines.add($0) }
+        var https = HTTPSTarget(address: environment["MEEP_TEST_TLS_ADDRESS"] ?? "")
+        try await setup.trustDaemon(&https, as: listener) { lines.add($0) }
+        let address = try #require(https.url)
+        if listener != nil { #expect(lines.all.last?.contains("it's the one meep there says") == true) }
+        // One that says it has another is refused.
+        if var other = listener {
+            other.fingerprint = String(repeating: "AB", count: 32)
+            var refused = HTTPSTarget(address: https.address)
+            await #expect(throws: TransportError.self) { try await setup.trustDaemon(&refused, as: other) { _ in } }
+            #expect(refused.daemonCertificate == nil)
+        }
         // Synesthesia's client certificate, added to the host's roots, shown from memory rather than the Keychain.
         let made = try SelfSignedCertificate.make(commonName: "Synesthesia test \(UUID().uuidString.prefix(6))")
         let root = HostSetup.rootName(Certificates.fingerprint(made.der))
@@ -43,6 +52,7 @@ struct LiveSetupTests {
         #expect(info.holds(.inject))
         await daemon.close()
         #expect(lines.all.contains { $0.hasPrefix("Issued") })
+        print(lines.all.joined(separator: "\n"))
     }
 
     /// The certificate and key as PKCS #12, by openssl, opened in memory.

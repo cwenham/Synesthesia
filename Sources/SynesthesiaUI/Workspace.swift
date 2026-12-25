@@ -102,6 +102,22 @@ public final class Workspace {
         if selection != address { selection = address }
     }
 
+    /// Picks out a module on whichever host it's on, or shows its pipeline when the address has no module: as when a
+    /// message in one pipeline was made in another.
+    public func pickOut(_ address: MeepAddress) {
+        guard let pipeline = continuum.pipeline(at: address) else { return }
+        selection = pipeline.address
+        guard let key = address.module else { return }
+        let stage = canvas.stage(for: pipeline)
+        // The canvas lays the pipeline out once it has moved there.
+        Task {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !stage.isLaidOut, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            guard selection?.pipeline == pipeline.name, selection?.host == pipeline.host else { return }
+            stage.select([key])
+        }
+    }
+
     func showing(_ stage: PipelineStage) {
         self.stage = stage
     }

@@ -1,11 +1,11 @@
 import CryptoKit
 import Foundation
-import LanguageClient
+import MeepClient
 
 /// Reads an inflection's C# for the code level (design, section 2, level 1), from where Meep's verb catalogue says it
-/// is (`meep/verbs`' `source`, read from the PDB):
+/// is (its `source`, read from the PDB), whether that's this Mac's catalogue or a host's own:
 ///
-/// 1. the file, when it's on this Mac;
+/// 1. the file, when it's on this Mac, which a host never says;
 /// 2. otherwise the SourceLink address, read over HTTPS and kept in a cache, since it's pinned to a commit and never
 ///    changes;
 /// 3. otherwise nothing, with why.
@@ -28,14 +28,14 @@ public actor SourceLibrary {
 
     /// The C# of an inflection, or why there's none. `plugin` is named in the reason when a plugin has no PDB.
     public func source(of location: VerbEntry.Source?, plugin: String?) async -> SourceOutcome {
-        guard let location, location.file != nil || location.url != nil else {
+        guard let location, let place = location.file ?? location.path ?? location.url else {
             return .unavailable(.noLocation(plugin: plugin))
         }
         if let path = location.file, let text = Self.readLocal(path) {
             return .loaded(SourceFile(text: text, origin: .file(path)))
         }
         guard let address = location.url else {
-            return .unavailable(.fileMissing(path: location.file ?? ""))
+            return .unavailable(.fileMissing(path: place))
         }
         guard let url = URL(string: address), url.scheme?.lowercased() == "https" else {
             return .unavailable(.fetchFailed(url: address, reason: "it isn't an https address"))
@@ -54,6 +54,11 @@ public actor SourceLibrary {
         } catch {
             return .unavailable(.fetchFailed(url: address, reason: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
         }
+    }
+
+    /// Whether the file at `path` on this Mac is there and holds `text`, so it can be opened in place of a host's.
+    public func file(_ path: String, holds text: String) -> Bool {
+        Self.readLocal(path) == text
     }
 
     /// Fetches each address once at a time, however many inflections in its file ask.

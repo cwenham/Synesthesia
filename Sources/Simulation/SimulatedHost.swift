@@ -25,8 +25,11 @@ public actor SimulatedHost: HostLink {
     public let permissions: [DaemonPermission]
     /// Whether a client may read what its pipelines have saved, and its machines.
     public let readsState: Bool
-    /// The version of Meep it says it runs.
+    /// The version of Meep it says it runs, and the commit it was built from, if it says.
     public let version: String
+    public let commit: String?
+    /// The verbs it says its Meep has, by default none: like a daemon from before Meep2 4cde60b, it refuses to say.
+    public let catalogue: [VerbEntry]?
     /// Messages sent in, by pipeline and module label, for taps on that module to show.
     private var injected: [String: [TappedMessage]] = [:]
     private var injections = 0
@@ -36,9 +39,12 @@ public actor SimulatedHost: HostLink {
 
     public init(
         name: String = "simulated", latency: Duration = .milliseconds(20), pipelines: [PipelineSpec] = PipelineSpec.demo,
-        permissions: [DaemonPermission] = [.observe], readsState: Bool = true, clockSkew: Duration = .zero, cores: Int = 8, version: String = "simulated"
+        permissions: [DaemonPermission] = [.observe], readsState: Bool = true, clockSkew: Duration = .zero, cores: Int = 8, version: String = "simulated",
+        commit: String? = nil, catalogue: [VerbEntry]? = nil
     ) {
         self.version = version
+        self.commit = commit
+        self.catalogue = catalogue
         self.readsState = readsState
         self.name = name
         id = Self.id(for: name)
@@ -87,7 +93,8 @@ public actor SimulatedHost: HostLink {
         return DaemonInfo(
             version: version, processId: 0, socket: "simulated://\(name)", permissions: permissions.map(\.rawValue),
             client: "synesthesia, a simulated client", pipelines: pipelineSpecs.map(\.name),
-            id: id, names: identity.names, addresses: identity.addresses, listening: listening, sending: sending, clock: clockNow
+            id: id, names: identity.names, addresses: identity.addresses, listening: listening, sending: sending, clock: clockNow,
+            commit: commit, uncommitted: commit == nil ? nil : false
         )
     }
 
@@ -169,6 +176,18 @@ public actor SimulatedHost: HostLink {
         return SourceText(path: spec.path, text: text)
     }
 
+    public func verbs(for pipeline: String?) async throws -> [VerbEntry] {
+        try await answer()
+        if let pipeline { _ = try spec(pipeline) }
+        guard let catalogue else { throw HostError.refused(status: 404, message: "There's no /verbs.", details: []) }
+        verbsAsked += 1
+        // Only a pipeline's own have its plugins'.
+        return pipeline == nil ? catalogue.filter { $0.plugin == nil } : catalogue
+    }
+
+    /// How many times it has been asked for its verbs, for tests of keeping them.
+    public private(set) var verbsAsked = 0
+
     public func reload(_ name: String) async throws {
         try await answer()
         _ = try spec(name)
@@ -198,12 +217,7 @@ public actor SimulatedHost: HostLink {
                         shown += share
                         if rate > 0, shown >= 1 {
                             shown -= 1
-                            let source = spec.modules[index].role == .source || spec.modules[index].role == .inlet
-                            continuation.yield(TapEvent(dropped: 0, message: TappedMessage(
-                                type: source ? "Tick" : "Message", id: UUID().uuidString.lowercased(), created: Date(),
-                                emittedBy: source ? spec.label(index) : spec.modules[index].from.first.map { spec.label($0) },
-                                content: ["Count": .number(Double(count))]
-                            )))
+                            continuation.yield(TapEvent(dropped: 0, message: await self.message(count, outOf: index, in: spec)))
                         }
                         let every = rate > 0 ? 1 / min(rate, 20) : 0.25
                         try await Task.sleep(for: .milliseconds(Int(every * 1000)))
@@ -214,6 +228,33 @@ public actor SimulatedHost: HostLink {
             }
             continuation.onTermination = { _ in tapping.cancel() }
         }
+    }
+
+    /// The `count`th message a tap on a module sees: a source's own, or what the module above it made. One out of a
+    /// `meep://` Listen descends from the module that sent it, on whichever host that is, as Meep2 says (3350f29).
+    private func message(_ count: Int, outOf index: Int, in spec: PipelineSpec) -> TappedMessage {
+        let module = spec.modules[index]
+        let isSource = module.role == .source || module.role == .inlet
+        let maker = isSource ? index : module.from.first
+        let senders = module.inflection == "Meep" ? module.clients.compactMap(\.origin) : []
+        let fam = senders.isEmpty ? nil : [senders[count % senders.count]].map { origin in
+            TappedMessage.Ancestor(
+                type: "Message", id: UUID().uuidString.lowercased(), created: Date(), emittedBy: label(at: origin), from: origin
+            )
+        }
+        return TappedMessage(
+            type: isSource ? "Tick" : "Message", id: UUID().uuidString.lowercased(), created: Date(),
+            emittedBy: maker.map { spec.label($0) }, module: maker.map { "m\($0 + 1)" }, content: ["Count": .number(Double(count))], fam: fam
+        )
+    }
+
+    /// What a sender's module is called: as it is here, for one of this host's own.
+    private func label(at origin: MessageOrigin) -> String {
+        let number = origin.module.flatMap { Int($0.dropFirst()) } ?? 0
+        if origin.daemon == id, let spec = pipelineSpecs.first(where: { $0.name == origin.pipeline }), spec.modules.indices.contains(number - 1) {
+            return spec.label(number - 1)
+        }
+        return "Send #\(number)"
     }
 
     /// Takes a message into a module, for taps on it to show, if this host lets clients inject.
@@ -429,6 +470,14 @@ public struct SimulatedClient: Sendable {
     /// From a module on another Meep host.
     public static func meep(_ daemon: String, _ pipeline: String, _ module: String, share: Double) -> SimulatedClient {
         SimulatedClient("meep://\(daemon)/\(pipeline)/\(module)", share: share)
+    }
+
+    /// The module it is, when it's one on another Meep host.
+    var origin: MessageOrigin? {
+        guard place.hasPrefix("meep://") else { return nil }
+        let parts = place.dropFirst("meep://".count).split(separator: "/").map(String.init)
+        guard parts.count == 3 else { return nil }
+        return MessageOrigin(daemon: parts[0], pipeline: parts[1], module: parts[2])
     }
 }
 
@@ -714,7 +763,8 @@ public struct PipelineSpec: Sendable {
                 }
                 let reaching = module.from.reduce(0) { $0 + (module.errorsOnly ? errorsOut[$1] : messagesOut[$1]) }
                 let passingBy = module.errorsOnly ? 0 : module.from.reduce(0) { $0 + errorsOut[$1] }
-                // Refused at its gate: neither received nor handled, but each refusal emitted as an error, as Meep2 counts them.
+                // Refused at its gate: received but not handled, and each refusal emitted as an error, as Meep2 counts them
+                // since 2497ba4.
                 let denied = reaching * module.denies
                 let admitted = reaching - denied
                 let dropped = admitted * module.drops
@@ -722,7 +772,7 @@ public struct PipelineSpec: Sendable {
                 let handled = max(0, admitted - dropped - queued)
                 let failed = handled * module.fails
                 let succeeded = handled - failed
-                counts.received = Int64(admitted - dropped)
+                counts.received = Int64(reaching - dropped)
                 counts.denied = Int64(denied)
                 counts.handled = Int64(handled)
                 counts.dropped = Int64(dropped)

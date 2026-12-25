@@ -132,8 +132,9 @@ extension Certificates {
     }
 
     /// The certificates a TLS server shows, accepting whatever they are: for trusting a daemon's certificate on first
-    /// use, when the person sets a host up. Its own first, as the server sent them.
-    public static func shown(by host: String, port: Int) async throws -> [Data] {
+    /// use, when the person sets a host up. Its own first, as the server sent them. It gives up on connecting after
+    /// `seconds`, if that's given.
+    public static func shown(by host: String, port: Int, within seconds: Int? = nil) async throws -> [Data] {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, host)
         let seen = Seen()
@@ -144,11 +145,29 @@ extension Certificates {
             complete(true)
         }, .global(qos: .userInitiated))
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw TransportError.failed("\(port) isn't a port.") }
-        let stream = try await NetworkStream.connect(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), using: NWParameters(tls: tls), describedAs: "\(host):\(port)")
+        let tcp = NWProtocolTCP.Options()
+        if let seconds { tcp.connectionTimeout = seconds }
+        let stream = try await NetworkStream.connect(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), using: NWParameters(tls: tls, tcp: tcp), describedAs: "\(host):\(port)")
         stream.close()
         let certificates = seen.certificates
         guard !certificates.isEmpty else { throw TransportError.failed("\(host):\(port) showed no certificate.") }
         return certificates
+    }
+}
+
+extension Certificates {
+    /// Why a connection to `host` would refuse the server's certificate, the first of `chain`, even with the chain kept as
+    /// what to trust: it isn't for that name, say, or it's out of date. Nil when it wouldn't.
+    public static func problem(with chain: [Data], for host: String) -> String? {
+        let certificates = chain.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+        var trust: SecTrust?
+        guard !certificates.isEmpty,
+              SecTrustCreateWithCertificates(certificates as CFArray, SecPolicyCreateSSL(true, host as CFString), &trust) == errSecSuccess,
+              let trust else { return "it couldn't be read" }
+        SecTrustSetAnchorCertificates(trust, certificates as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var error: CFError?
+        return SecTrustEvaluateWithError(trust, &error) ? nil : error?.localizedDescription ?? "it isn't trusted"
     }
 }
 

@@ -19,6 +19,12 @@ public protocol HostLink: Sendable {
     /// The text a pipeline runs: its file as loaded or last reloaded, with any edits made through the API since.
     func source(_ name: String) async throws -> SourceText
 
+    /// Every verb and inflection the host's own Meep has, or with `pipeline`, those that one can use, its plugins'
+    /// included, each with where its C# is on the web. About 120 kB, and the same until the daemon restarts, so keep it.
+    /// Refused with 404 by a daemon from before Meep2 4cde60b, and for a pipeline that isn't there; with 409 for one
+    /// whose plugins aren't loaded, as it has ended or hasn't started.
+    func verbs(for pipeline: String?) async throws -> [VerbEntry]
+
     /// Loads a pipeline's file again and applies the changes, keeping matched modules' state. Fails, leaving it
     /// running as it was, when the file doesn't load.
     func reload(_ name: String) async throws

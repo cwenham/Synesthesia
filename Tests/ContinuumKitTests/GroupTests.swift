@@ -144,7 +144,7 @@ struct GroupSessionTests {
             sessions.append(session)
         }
         let ash = try #require(continuum.host("ash")), elm = try #require(continuum.host("elm"))
-        try await waitUntil { elm.pipeline("orders")?.state == .standby && elm.standing(of: "orders")?.short == "standby for ash" && ash.group != nil }
+        try await waitUntil { elm.pipeline("orders")?.state == .standby && elm.standing(of: "orders")?.short == "standby for ash" && ash.group != nil && ash.pipeline("orders") != nil }
         #expect(ash.pipeline("orders")?.state == .running)
         #expect(continuum.groups.count == 1)
         #expect(ash.standing(of: "warehouse")?.short == "merged with elm")

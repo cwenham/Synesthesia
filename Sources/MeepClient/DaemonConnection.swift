@@ -312,6 +312,12 @@ public actor DaemonConnection: HostLink {
         return try await required(request("GET", path, as: SourceText.self), path)
     }
 
+    public func verbs(for pipeline: String?) async throws -> [VerbEntry] {
+        struct Catalogue: Decodable, Sendable { var verbs: [VerbEntry] }
+        let path = "/verbs" + (pipeline.map { "?pipeline=\(Self.escapeQuery($0))" } ?? "")
+        return try await required(request("GET", path, as: Catalogue.self), path).verbs
+    }
+
     public func reload(_ name: String) async throws {
         _ = try await request("POST", "/pipelines/\(Self.escape(name))/reload", json: Empty(), as: Ignored.self)
     }

@@ -6,8 +6,8 @@ import Transport
 
 /// Sets a host up for Synesthesia on the person's behalf, through SSH (the settings' Auto tab): asks the host's `meep`
 /// to issue a credential for Synesthesia's key in this Mac's Secure Enclave, and for a daemon reached over TLS, trusts
-/// its certificate as first shown and makes the daemon trust Synesthesia's client certificate. What it can't do
-/// without the host's own `meep`, it doesn't.
+/// its certificate, checked against the one its own `meep` says it serves, and makes the daemon trust Synesthesia's client
+/// certificate. What it can't do without the host's own `meep`, it doesn't.
 public struct HostSetup: Sendable {
     /// The host's name in its addresses, for naming what's kept for it.
     public var hostName: String
@@ -15,7 +15,8 @@ public struct HostSetup: Sendable {
     public var ssh: SSHTarget
     /// What the credential holds: observe, and inject, control or saved state if asked.
     public var permissions: CredentialGrant
-    /// The daemon's TLS address, when it's reached that way, to trust its certificate and show it a client certificate.
+    /// The daemon's TLS address, when it's reached that way, to trust its certificate and show it a client certificate. With
+    /// an empty address, the daemon is asked for one.
     public var tls: HTTPSTarget?
     /// Where keys, credentials and certificates are kept.
     public var keys: URL
@@ -42,6 +43,14 @@ public struct HostSetup: Sendable {
     /// Does each step, saying what it's doing through `progress`, and stops at the first that fails, saying why.
     public func run(progress: @escaping @Sendable (String) -> Void) async throws -> Outcome {
         try FileManager.default.createDirectory(at: keys, withIntermediateDirectories: true)
+        // First, since it can turn out there's nowhere to connect, before anything is changed there.
+        var https = tls
+        var listener: DaemonListener?
+        if var target = tls {
+            listener = try await self.listener(progress: progress)
+            try await trustDaemon(&target, as: listener, progress: progress)
+            https = target
+        }
         let key = try synesthesiasKey(progress: progress)
         progress("Asking meep on \(ssh.description) to issue a credential for it, holding \(permissions.words)…")
         let text = try await tunnels.run(issueCommand, on: ssh, input: Data(SSHKeys.publicKeyLine(try key.publicKey(), comment: Self.keyID).utf8))
@@ -53,10 +62,9 @@ public struct HostSetup: Sendable {
         try text.write(to: file, atomically: true, encoding: .utf8)
         progress("Issued \(credential.keyID) a credential, serial \(credential.serial).")
         let choice = CredentialChoice(certificate: file.path, key: .enclave(enclaveKey.path))
-        guard var https = tls else { return Outcome(credential: choice, https: nil) }
-        try await trustDaemon(&https, progress: progress)
-        try await showClientCertificate(&https, progress: progress)
-        return Outcome(credential: choice, https: https)
+        guard var target = https else { return Outcome(credential: choice, https: nil) }
+        if listener?.needsNoClientCertificate != true { try await showClientCertificate(&target, progress: progress) }
+        return Outcome(credential: choice, https: target)
     }
 
     /// Where Synesthesia's one key's handle is kept.
@@ -72,16 +80,73 @@ public struct HostSetup: Sendable {
         return key
     }
 
-    /// Trusts the daemon's certificate as it's first shown, keeping it beside the credential.
-    func trustDaemon(_ https: inout HTTPSTarget, progress: @Sendable (String) -> Void) async throws {
+    /// What the daemon takes clients at over TLS and the certificate it shows them, as its own `meep` says. Nil when that's
+    /// too old to say.
+    func listener(progress: @Sendable (String) -> Void) async throws -> DaemonListener? {
+        progress("Asking meep on \(ssh.description) where its daemon listens…")
+        let said = try await tunnels.run("\(ssh.meepCommand) --version", on: ssh)
+        guard MeepVersion(printed: said)?.isAtLeast(DaemonListener.since) == true else { return nil }
+        let json = try await tunnels.run("\(ssh.meepCommand) daemon listener --json", on: ssh)
+        do {
+            return try JSONDecoder().decode(DaemonListener.self, from: Data(json.utf8))
+        } catch {
+            throw TransportError.failed("What meep daemon listener on \(ssh.description) said couldn't be read: \(json.prefix(200))")
+        }
+    }
+
+    /// Trusts the daemon's certificate, keeping it beside the credential: when `listener` says which it is, only that one,
+    /// and otherwise as it's first shown. Finds the daemon's address, if there's none yet.
+    func trustDaemon(_ https: inout HTTPSTarget, as listener: DaemonListener? = nil, progress: @Sendable (String) -> Void) async throws {
+        if let listener, listener.listen == nil, listener.isServing || https.address.isEmpty {
+            throw TransportError.failed("The daemon on \(ssh.description) doesn't take clients over TLS. Give it listen, certificate and key in its daemon.meep and start it again, or add it through SSH instead.")
+        }
+        // Settings that have no listen may not be those the daemon was started with.
+        let known = listener?.fingerprint == nil ? nil : listener
+        if https.address.isEmpty {
+            guard let known else {
+                throw TransportError.failed("The meep on \(ssh.description) is too old to say where its daemon listens. Give its address, such as https://host:7380.")
+            }
+            https.address = try await address(of: known, progress: progress)
+        }
         guard let url = https.url, let host = url.host() else { throw TransportError.failed("\(https.address) isn't an https:// address.") }
         let port = url.port ?? 443
         progress("Reading the certificate \(host):\(port) shows…")
         let shown = try await Certificates.shown(by: host, port: port)
+        let fingerprint = Certificates.fingerprint(shown[0])
+        if let known, !known.has(fingerprint) {
+            throw TransportError.failed(
+                "\(host):\(port) shows a certificate that isn't the daemon's, so nothing was trusted. It shows SHA-256 \(fingerprint.prefix(16))…, and meep on \(ssh.description) says the daemon's is \((known.fingerprint ?? "").lowercased().prefix(16))…. "
+                    + (known.isServing ? "Something else may be answering there: check the address."
+                        : "Something else may be answering there, or the daemon may have started before its certificate was changed: start it again, or check the address."))
+        }
         let file = keys.appendingPathComponent("\(hostName)-daemon.pem")
+        // With the rest of its chain, if it sends it, so another certificate from the same authority will do.
         try shown.map(Certificates.pem).joined().write(to: file, atomically: true, encoding: .utf8)
         https.daemonCertificate = file.path
-        progress("Trusting it as first shown: SHA-256 \(Certificates.fingerprint(shown[0]).prefix(16))…")
+        progress(known == nil ? "Trusting it as first shown, since the meep there is too old to say which it should be: SHA-256 \(fingerprint.prefix(16))…"
+            : "Trusting it: it's the one meep there says is its daemon's, SHA-256 \(fingerprint.prefix(16))….")
+    }
+
+    /// The first of the daemon's addresses that answers here with its certificate, by a name the certificate is for.
+    private func address(of listener: DaemonListener, progress: @Sendable (String) -> Void) async throws -> String {
+        var tried: [String] = []
+        for url in listener.candidates(reachedBy: ssh.destination) {
+            guard let host = url.host(), let port = url.port else { continue }
+            progress("Trying \(url.absoluteString)…")
+            do {
+                let shown = try await Certificates.shown(by: host, port: port, within: 5)
+                if !listener.has(Certificates.fingerprint(shown[0])) {
+                    tried.append("\(url.absoluteString) shows another certificate.")
+                } else if let problem = Certificates.problem(with: shown, for: host) {
+                    tried.append("\(url.absoluteString) shows the daemon's certificate, but it can't be used by that name: \(problem)")
+                } else {
+                    return url.absoluteString
+                }
+            } catch {
+                tried.append("\(url.absoluteString) didn't answer: \(error.localizedDescription)")
+            }
+        }
+        throw TransportError.failed((["None of the addresses the daemon gave can be used from here. Give one that can, or add it through SSH instead."] + tried).joined(separator: "\n"))
     }
 
     /// Makes Synesthesia's client certificate the first time, in the Keychain, and adds it to the daemon's trust store

@@ -1,0 +1,355 @@
+{
+ "verbs": [
+  {
+   "verb": "Fetch",
+   "inflection": "Event",
+   "role": "step",
+   "kind": "inflection",
+   "parameters": [
+    {
+     "name": "max-size",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "16777216",
+     "description": "The largest file to read, in bytes. 16 MiB unless set."
+    },
+    {
+     "name": "root",
+     "type": "text",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "description": "A folder the file has to be inside. One anywhere else becomes an error."
+    }
+   ],
+   "takes": [
+    "FileEvent"
+   ],
+   "emits": [
+    {
+     "type": "FileText"
+    }
+   ],
+   "roleDeclared": false,
+   "emitsInput": false,
+   "reconfigurable": false,
+   "requires": [],
+   "checks": [
+    "meep.files.read, on each file it reads"
+   ],
+   "untrusted": false,
+   "description": "Fetch's Event inflection: reads the file a FileEvent says something happened to, and emits it as FileText, for a Fetch with no address of its own. In Meeplang: Watch \"~/notes/**\" with Fetch under it.",
+   "class": "Meep2.Modules.EventFetch",
+   "source": {
+    "path": "src/Meep2.Modules/Fetch.cs",
+    "line": 485,
+    "url": "https://raw.githubusercontent.com/cwenham/Meep2/bdef38aad95954b27b18a6516d706f7444e497f2/src/Meep2.Modules/Fetch.cs",
+    "handler": 492
+   }
+  },
+  {
+   "verb": "Fetch",
+   "inflection": "File",
+   "role": "step",
+   "kind": "inflection",
+   "parameters": [
+    {
+     "name": "url",
+     "type": "text",
+     "positional": true,
+     "required": true,
+     "perMessage": true,
+     "description": "The address to fetch, worked out for each message."
+    },
+    {
+     "name": "timeout",
+     "type": "duration",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "1m40s",
+     "description": "How long to wait for the whole response. 100 seconds unless set."
+    },
+    {
+     "name": "stream",
+     "type": "bool",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "false",
+     "description": "Leaves a successful response's body unread, for one module to read, such as Send passing it on to a client without holding it all in memory (Q51). The connection stays open until then. Only HTTP streams."
+    },
+    {
+     "name": "max-size",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "16777216",
+     "description": "The largest body to read, in bytes. 16 MiB unless set."
+    },
+    {
+     "name": "root",
+     "type": "text",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "description": "For files: a folder every path has to stay inside. Relative paths start from it, and a path that leads anywhere else becomes an error. With it set, this Fetch only reads files."
+    },
+    {
+     "name": "any-path",
+     "type": "bool",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "false",
+     "description": "For files: lets a message choose any path, through a {msg…} hole: an absolute one, one starting with ~, or one climbing out with ... Off unless set."
+    }
+   ],
+   "takes": [
+    "Message"
+   ],
+   "emits": [
+    {
+     "type": "FileText"
+    }
+   ],
+   "roleDeclared": false,
+   "emitsInput": false,
+   "reconfigurable": false,
+   "requires": [],
+   "checks": [
+    "meep.files.read, on each file it reads"
+   ],
+   "untrusted": false,
+   "description": "Fetch's File inflection: reads a file for each message it receives, and emits it as FileText. In Meeplang: Fetch \"~/config/stops.json\" or Fetch \"file:///var/data/stops.json\".",
+   "class": "Meep2.Modules.FileFetch",
+   "source": {
+    "path": "src/Meep2.Modules/Fetch.cs",
+    "line": 374,
+    "url": "https://raw.githubusercontent.com/cwenham/Meep2/bdef38aad95954b27b18a6516d706f7444e497f2/src/Meep2.Modules/Fetch.cs",
+    "handler": 396
+   }
+  },
+  {
+   "verb": "Fetch",
+   "inflection": "HTTP",
+   "role": "step",
+   "kind": "inflection",
+   "parameters": [
+    {
+     "name": "url",
+     "type": "text",
+     "positional": true,
+     "required": true,
+     "perMessage": true,
+     "description": "The address to fetch, worked out for each message."
+    },
+    {
+     "name": "timeout",
+     "type": "duration",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "1m40s",
+     "description": "How long to wait for the whole response. 100 seconds unless set."
+    },
+    {
+     "name": "stream",
+     "type": "bool",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "false",
+     "description": "Leaves a successful response's body unread, for one module to read, such as Send passing it on to a client without holding it all in memory (Q51). The connection stays open until then. Only HTTP streams."
+    },
+    {
+     "name": "max-size",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "16777216",
+     "description": "The largest body to read, in bytes. 16 MiB unless set."
+    },
+    {
+     "name": "root",
+     "type": "text",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "description": "For files: a folder every path has to stay inside. Relative paths start from it, and a path that leads anywhere else becomes an error. With it set, this Fetch only reads files."
+    },
+    {
+     "name": "any-path",
+     "type": "bool",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "false",
+     "description": "For files: lets a message choose any path, through a {msg…} hole: an absolute one, one starting with ~, or one climbing out with ... Off unless set."
+    }
+   ],
+   "takes": [
+    "Message"
+   ],
+   "emits": [
+    {
+     "type": "HttpResponse"
+    }
+   ],
+   "roleDeclared": false,
+   "emitsInput": false,
+   "reconfigurable": false,
+   "requires": [],
+   "checks": [
+    "meep.network.send, on the host and port it fetches from, and each redirect's"
+   ],
+   "untrusted": true,
+   "description": "Fetch's HTTP inflection: fetches a web address for each message it receives, and emits the response as HttpResponse. In Meeplang: Fetch \"https://api.example.com/stops/{msg.StopId}\".",
+   "class": "Meep2.Modules.HttpFetch",
+   "source": {
+    "path": "src/Meep2.Modules/Fetch.cs",
+    "line": 25,
+    "url": "https://raw.githubusercontent.com/cwenham/Meep2/bdef38aad95954b27b18a6516d706f7444e497f2/src/Meep2.Modules/Fetch.cs",
+    "handler": 59
+   }
+  },
+  {
+   "verb": "Listen",
+   "inflection": "Meep",
+   "role": "inlet",
+   "kind": "source",
+   "parameters": [
+    {
+     "name": "url",
+     "type": "text",
+     "positional": true,
+     "required": true,
+     "perMessage": false,
+     "description": "The inbox: meep:///Frames on the daemon's own listen address, or meep://:7390/Frames (any network) or meep://127.0.0.1:7390/Frames on a port of its own."
+    },
+    {
+     "name": "certificate",
+     "type": "text",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "description": "The certificate for a port of its own: a PEM file, or a PKCS#12 file without a password. Without it, Listen makes one for itself, which is enough: both daemons sign its hash, so a machine in the middle can't show its own (Q451)."
+    },
+    {
+     "name": "key",
+     "type": "text",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "description": "The certificate's private key, as a PEM file, when it isn't in the certificate's own file."
+    },
+    {
+     "name": "window",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "256",
+     "description": "How many messages a sender may send past what this Listen has acknowledged (Q458). 256 unless set."
+    },
+    {
+     "name": "max-size",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "16777216",
+     "description": "The longest frame taken, decompressed, in bytes: 16MB unless set. A longer one closes its connection."
+    },
+    {
+     "name": "remember",
+     "type": "number",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "16384",
+     "description": "How many of the messages it has taken it remembers the IDs of, to drop one sent again (Q456): 16,384 unless set. Messages sent again after a reconnect are dropped whatever it's set to."
+    },
+    {
+     "name": "lossless",
+     "type": "bool",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "false",
+     "description": "Whether the modules below never drop what it emits (Q468): each waits for room in the one below it, so a slow one slows the sender rather than losing messages. Off unless set: a module that other sources feed too, such as a timer, would hold everything they send while it waits, without limit."
+    },
+    {
+     "name": "ping",
+     "type": "duration",
+     "positional": false,
+     "required": false,
+     "perMessage": false,
+     "default": "30s",
+     "description": "How often to ping each sender, closing connections that stop answering. 30 seconds unless set; 0 turns it off."
+    }
+   ],
+   "takes": [],
+   "emits": [
+    {
+     "type": "Message"
+    }
+   ],
+   "roleDeclared": true,
+   "emitsInput": false,
+   "reconfigurable": false,
+   "requires": [],
+   "checks": [
+    "meep.network.listen, on its host and port, when it listens on a port of its own",
+    "meep.files.read, on its certificate and key, if it's given them"
+   ],
+   "untrusted": true,
+   "description": "Listen's meep:// inflection: an inbox other daemons send messages to with Send \"meep://host/Inbox\", each arriving as the message that was sent, with as much of its family as travelled (meep-transport.md). In Meeplang: Listen \"meep:///Frames\", on the daemon's own listen address, or Listen \"meep://:7390/Frames\" on a port of its own.",
+   "class": "Meep2.Modules.MeepListen",
+   "source": {
+    "path": "src/Meep2.Modules/MeepListen.cs",
+    "line": 51,
+    "url": "https://raw.githubusercontent.com/cwenham/Meep2/bdef38aad95954b27b18a6516d706f7444e497f2/src/Meep2.Modules/MeepListen.cs",
+    "handler": 67
+   }
+  },
+  {
+   "verb": "Where",
+   "inflection": "Where",
+   "role": "filter",
+   "kind": "inflection",
+   "parameters": [
+    {
+     "name": "condition",
+     "type": "bool",
+     "positional": true,
+     "required": true,
+     "perMessage": true,
+     "description": "The condition, worked out for each message. Messages it doesn't fit are dropped."
+    }
+   ],
+   "takes": [
+    "Message"
+   ],
+   "emits": [],
+   "roleDeclared": true,
+   "emitsInput": true,
+   "reconfigurable": false,
+   "requires": [],
+   "checks": [],
+   "untrusted": false,
+   "description": "Passes on only the messages a condition is true for. In Meeplang: Where msg.minutesAway < 30.",
+   "class": "Meep2.Modules.Where",
+   "source": {
+    "path": "src/Meep2.Modules/Where.cs",
+    "line": 16,
+    "url": "https://raw.githubusercontent.com/cwenham/Meep2/bdef38aad95954b27b18a6516d706f7444e497f2/src/Meep2.Modules/Where.cs",
+    "handler": 19
+   }
+  }
+ ]
+}

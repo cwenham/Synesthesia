@@ -1,0 +1,21 @@
+// A hall's lamp, whose states have scripts of their own.
+machine Lamp
+    unhandled error
+    start off
+    off
+        on "push" -> on // up
+        on msg.Level > 2 and msg is TextMessage -> on:bright
+    on
+        remember
+        exit Dim
+        bright
+            script = lua:
+                -- on "push" -> off
+                if msg.Text == "push" then return "off" end
+            to off, "very dim"
+        "very dim"
+            script = lua'return "off"'
+
+Interval 1s as Ticks
+    Change Lamp name="hall"
+        WriteLine

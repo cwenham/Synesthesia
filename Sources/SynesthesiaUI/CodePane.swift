@@ -201,9 +201,16 @@ struct CodeHeader: View {
                     .textSelection(.enabled)
                 if let line = shown.declarationLine {
                     Text("·")
-                    Button("line \(line)") { code.revealDeclaration() }
+                    Button("line \(line)") { code.reveal(.declaration) }
                         .buttonStyle(.link)
                         .help("Show where \(CSharpText.shortName(shown.entry.class ?? shown.entry.inflection)) is declared")
+                }
+                if let line = shown.handlerLine {
+                    Text("·")
+                    Button(shown.isSource ? "runs at \(line)" : "handles at \(line)") { code.reveal(.handler) }
+                        .buttonStyle(.link)
+                        .lineLimit(1)
+                        .help(shown.isSource ? "Show the method that runs it and makes its messages" : "Show the method that handles each message")
                 }
             }
             .font(.caption).foregroundStyle(.secondary)
@@ -235,7 +242,9 @@ struct CodeHeader: View {
                 Label("Open on \(SourceLinkPage.site(of: shown.entry.source?.url ?? ""))", systemImage: "safari")
             }
             .buttonStyle(.borderless)
-            .help("The file isn't on this Mac: open its page, at the commit Meep was built from, in your browser.")
+            .help(shown.isHosts && shown.hostsProblem == nil
+                ? "This is what \(code.subject.hostTitle) runs, and no file on this Mac holds the same: open its page in your browser."
+                : "The file isn't on this Mac: open its page, at the commit Meep was built from, in your browser.")
         }
     }
 

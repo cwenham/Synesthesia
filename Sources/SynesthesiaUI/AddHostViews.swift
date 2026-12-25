@@ -141,7 +141,7 @@ struct AddHostForm: View {
     }
 
     @ViewBuilder private var tlsFields: some View {
-        HTTPSFields(draft: $https, addressOnly: true)
+        HTTPSFields(draft: $https, addressOnly: true, findsAddress: mode == .auto)
         nameField(placeholder: shortName)
         moreOptions { budgetField }
         credentialSection
@@ -336,7 +336,7 @@ struct AddHostForm: View {
         case .ssh:
             return !destination.trimmed.isEmpty && (!auto.needsCredential || mode == .auto || presented != nil)
         case .tls:
-            return https.target != nil && (mode == .auto ? auto.target() != nil : presented != nil)
+            return mode == .auto ? https.autoTarget != nil && auto.target() != nil : https.target != nil && presented != nil
         }
     }
 
@@ -379,8 +379,8 @@ struct AddHostForm: View {
             }
             #endif
         case .tls:
-            guard let target = https.target else { return }
             guard mode == .auto else {
+                guard let target = https.target else { return }
                 do {
                     try https.keepPassphrase()
                 } catch {
@@ -390,7 +390,7 @@ struct AddHostForm: View {
                 return commit(.https(target), credential: presented)
             }
             #if os(macOS)
-            guard let through = auto.target() else { return }
+            guard let target = https.autoTarget, let through = auto.target() else { return }
             let job = HostSetup(hostName: settingUpName, ssh: through, permissions: auto.permissions, tls: target)
             Task {
                 guard let outcome = await setup.run(job) else { return }
@@ -434,7 +434,10 @@ struct AddHostForm: View {
         switch way {
         case .thisComputer: return ""
         case .ssh: host = destination.split(separator: "@").last.map(String.init) ?? destination
-        case .tls: host = https.target?.url?.host() ?? ""
+        case .tls:
+            // Until its address is found, the machine Auto logs in to.
+            let through = mode == .auto ? auto.destination.split(separator: "@").last.map(String.init) ?? "" : ""
+            host = https.target?.url?.host() ?? through
         }
         return host.split(separator: ".").first.map(String.init) ?? host
     }

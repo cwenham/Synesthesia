@@ -9,7 +9,9 @@ import Observation
 /// resolves to first, each with the handling times of the modules that run it. It shows where the Meeplang does, beside
 /// the canvas, read-only; editing and rebuilding come later.
 ///
-/// Where each inflection's C# is comes from `meep lsp`'s verb catalogue, and the text from ``SourceLibrary``. While
+/// Where each inflection's C# is comes from a verb catalogue: the module's host's own, when it may run another build than
+/// this Mac's and says what it has (Meep2 4cde60b), and otherwise `meep lsp`'s. The text comes from ``SourceLibrary``.
+/// This Mac's copy stands in for a host's that can't be read, and the note says so. While
 /// it's shown (``startAskingForTimes()``), it asks the hosts of the modules that run its inflections for their handling
 /// times, through each host's planner, within its budget.
 @MainActor @Observable
@@ -24,10 +26,18 @@ public final class CodeLevel {
     public private(set) var state: State = .loading
     /// What the view has on screen, from 0, for tools to describe.
     public var visibleLines: ClosedRange<Int>?
-    /// The version of this Mac's Meep, whose catalogue and C# these are, once known.
-    public var build: MeepVersion?
-    /// A number that's new each time the view should bring the shown inflection's declaration into view.
+    /// The build of this Mac's Meep, once known.
+    public var build: MeepBuild?
+    /// A number that's new each time the view should bring part of the shown inflection into view, and which part.
     public private(set) var revealRequest = 0
+    public private(set) var revealed: Part = .declaration
+
+    /// A part of an inflection's class worth going straight to.
+    public enum Part: Sendable, Equatable {
+        case declaration
+        /// The method that handles each message, or that runs a source.
+        case handler
+    }
 
     @ObservationIgnored private var library: SourceLibrary?
     @ObservationIgnored private var asking: Task<Void, Never>?
@@ -57,42 +67,57 @@ public final class CodeLevel {
     /// Shows an inflection, revealing its declaration.
     public func show(_ name: String) {
         shown = name
-        revealRequest += 1
+        reveal(.declaration)
     }
 
-    /// Brings the shown inflection's declaration into view again.
-    public func revealDeclaration() {
+    /// Brings part of the shown inflection into view.
+    public func reveal(_ part: Part) {
+        revealed = part
         revealRequest += 1
     }
 
     // MARK: Reading
 
-    /// Reads the verb catalogue for the module's pipeline (`uri`, so its plugins' verbs are in it), then each
-    /// inflection's C#, the shown one first.
+    /// Reads the verb catalogue for the module's pipeline (`uri`, so its plugins' verbs are in it), and its host's own if
+    /// that may differ, then each inflection's C#, the shown one first.
     public func load(using service: LanguageService, uri: String?, library: SourceLibrary) async {
         self.library = library
         state = .loading
-        let catalogue: [VerbEntry]
+        var here: [VerbEntry] = []
+        var problem: SourceProblem?
         do {
-            catalogue = try await service.verbs(for: uri)
+            here = try await service.verbs(for: uri)
         } catch {
             // A pipeline whose file isn't on this Mac can't be opened by the server; Meep's own verbs still can.
-            guard uri != nil, let plain = try? await service.verbs(for: nil) else {
-                state = .failed(.noCatalogue(reason: error.localizedDescription))
-                return
+            if uri != nil, let plain = try? await service.verbs(for: nil) { here = plain } else {
+                problem = .noCatalogue(reason: error.localizedDescription)
             }
-            catalogue = plain
         }
-        // Beside reading the C#, so it shows no later for it.
-        let learning = Task { build = await service.learnVersion() }
-        await load(catalogue: catalogue, library: library)
-        await learning.value
+        build = await service.learnBuild()
+        let hosts = await hostsCatalogue()
+        if let problem, hosts == nil {
+            state = .failed(problem)
+            return
+        }
+        await load(catalogue: here, hosts: hosts, library: library)
     }
 
-    /// Reads each inflection's C#, from a catalogue already in hand.
-    public func load(catalogue: [VerbEntry], library: SourceLibrary) async {
+    /// What the module's host says it has, when that may not be what this Mac's Meep has.
+    private func hostsCatalogue() async -> [VerbEntry]? {
+        guard subject.key != nil, let address = subject.pipeline, let host = continuum.host(address.host) else { return nil }
+        // Meep's own verbs are the same for every pipeline, so they're asked for once.
+        return await host.verbs(for: subject.plugin == nil ? nil : continuum.pipeline(at: address), unlessThoseOf: build)
+    }
+
+    /// Reads each inflection's C#, from catalogues already in hand: this Mac's and, if it gave one, the host's.
+    public func load(catalogue: [VerbEntry], hosts: [VerbEntry]? = nil, library: SourceLibrary) async {
         self.library = library
-        let entries = catalogue.filter { $0.verb.caseInsensitiveCompare(subject.verb) == .orderedSame && $0.plugin == subject.plugin }
+        func verbs(_ entries: [VerbEntry]) -> [VerbEntry] {
+            entries.filter { $0.verb.caseInsensitiveCompare(subject.verb) == .orderedSame && $0.plugin == subject.plugin }
+        }
+        let copies = verbs(catalogue), theirs = verbs(hosts ?? [])
+        // A verb in the open text needn't be one the host has yet.
+        let entries = theirs.isEmpty ? copies : theirs
         guard !entries.isEmpty else {
             if let plugin = subject.plugin, !subject.isHere {
                 state = .failed(.pluginNotHere(plugin: plugin, host: subject.hostTitle))
@@ -103,13 +128,18 @@ public final class CodeLevel {
         }
         let resolved = subject.resolved.compactMap { name in entries.first { $0.inflection == name } }
         let rest = entries.filter { entry in !resolved.contains { $0.inflection == entry.inflection } }
-        inflections = (resolved + rest).map { InflectionCode(entry: $0, runsHere: subject.resolved.contains($0.inflection)) }
+        inflections = (resolved + rest).map { entry in
+            InflectionCode(
+                entry: entry, runsHere: subject.resolved.contains(entry.inflection), isHosts: !theirs.isEmpty,
+                copy: theirs.isEmpty ? nil : copies.first { $0.inflection == entry.inflection }
+            )
+        }
         if shown == nil || !inflections.contains(where: { $0.name == shown }) {
             let named = subject.inflection.flatMap { name in inflections.first { $0.entry.inflection == name } }
             shown = (named ?? inflections.first)?.name
         }
         state = .ready
-        revealRequest += 1
+        reveal(.declaration)
         // The shown one first, then the others together.
         if let first = shownCode { await read(first, from: library) }
         await withTaskGroup(of: Void.self) { group in
@@ -124,22 +154,40 @@ public final class CodeLevel {
         guard let library else { return }
         code.outcome = nil
         await read(code, from: library)
-        if code.name == shownCode?.name { revealRequest += 1 }
+        if code.name == shownCode?.name { reveal(.declaration) }
     }
 
     private func read(_ code: InflectionCode, from library: SourceLibrary) async {
-        let outcome = await library.source(of: code.entry.source, plugin: code.entry.plugin)
+        var outcome = await library.source(of: code.entry.source, plugin: code.entry.plugin)
+        var source = code.entry.source
+        code.hostsProblem = nil
+        code.localTwin = nil
+        if let copy = code.copy {
+            if let text = outcome.file?.text {
+                // The same text here can be opened in an editor.
+                if let path = copy.source?.file, await library.file(path, holds: text) { code.localTwin = path }
+            } else if case .unavailable(let problem) = outcome {
+                let ours = await library.source(of: copy.source, plugin: copy.plugin)
+                if ours.file != nil {
+                    code.hostsProblem = problem
+                    outcome = ours
+                    source = copy.source
+                }
+            }
+        }
         if let file = outcome.file {
             let text: CSharpText
             if let known = analysed[file.identity], known.text == file.text {
                 text = known
             } else {
-                let source = file.text
-                text = await Task.detached(priority: .userInitiated) { CSharpText(source) }.value
+                let plain = file.text
+                text = await Task.detached(priority: .userInitiated) { CSharpText(plain) }.value
                 analysed[file.identity] = text
             }
             code.text = text
-            code.span = text.span(ofClass: code.entry.class ?? code.entry.inflection, near: code.entry.source?.line.map { $0 - 1 })
+            let span = text.span(ofClass: code.entry.class ?? code.entry.inflection, near: source?.line.map { $0 - 1 })
+            code.span = span
+            code.handlerLine = source?.handler.flatMap { line in span.flatMap { text.memberLine(holding: line - 1, in: $0) } }.map { $0 + 1 }
         }
         code.outcome = outcome
     }
@@ -162,33 +210,52 @@ public final class CodeLevel {
         public var mayDiffer: Bool
     }
 
-    /// The version of Meep the module's host runs, as its daemon says.
-    public var hostBuild: MeepVersion? {
+    /// The build of Meep the module's host runs, as its daemon says.
+    public var hostBuild: MeepBuild? {
         subject.pipeline.flatMap { continuum.host($0.host)?.info?.build }
     }
 
-    /// A note on how the C# shown compares with what the module runs, since it's always this Mac's copy: from the
-    /// version its host runs and this Mac's. Nil when there's nothing to say.
+    /// A note on how the C# shown compares with what the module runs: whether it's the host's own, or this Mac's copy,
+    /// and then what their builds say. Nil when there's nothing to say.
     public var note: Note? {
-        let host = subject.hostTitle
-        let builds = MeepVersion.compare(hostBuild, build)
-        guard inflections.contains(where: { $0.text != nil }) else {
+        guard let shown = shownCode, shown.text != nil else {
             // A verb this Mac's Meep doesn't know may only be newer, or older, than it.
-            guard case .failed(.unknownVerb) = state, builds == .different, let hostBuild, let build else { return nil }
-            return Note(text: "\(host) runs Meep \(hostBuild) and this Mac has \(build), which may be why.", mayDiffer: true)
+            guard case .failed(.unknownVerb) = state, MeepBuild.compare(hostBuild, build) == .different, let hostBuild, let build else { return nil }
+            return Note(text: "\(subject.hostTitle) runs Meep \(hostBuild.inFull) and this Mac has \(build.inFull), which may be why.", mayDiffer: true)
         }
+        return shown.isHosts && shown.hostsProblem == nil ? hostsNote : copysNote(insteadOf: shown.hostsProblem)
+    }
+
+    /// What to say of a host's own C#.
+    private var hostsNote: Note {
+        let host = subject.hostTitle
+        if let plugin = subject.plugin { return Note(text: "This is the C# \(host) runs, from its plugin \(plugin).", mayDiffer: false) }
+        guard let hostBuild else { return Note(text: "This is the C# \(host) runs.", mayDiffer: false) }
+        if hostBuild.uncommitted {
+            return Note(text: "\(host)'s Meep, \(hostBuild.inFull), was built with changes nobody else has, so what it runs may differ from this, the C# at that commit.", mayDiffer: true)
+        }
+        let restart = subject.isHere ? build.map { " This Mac has \($0.inFull): restarting \(host) runs that." } ?? "" : ""
+        return Note(text: "This is the C# \(host) runs, from Meep \(hostBuild.inFull).\(restart)", mayDiffer: false)
+    }
+
+    /// What to say of this Mac's copy: from its host's build and this Mac's, and why the host's own isn't shown.
+    private func copysNote(insteadOf problem: SourceProblem?) -> Note? {
+        let host = subject.hostTitle
+        let why = problem.map { " What it runs couldn't be read. \($0.message)" } ?? ""
         if let plugin = subject.plugin {
             guard !subject.isHere else { return nil }
-            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of the plugin \(plugin), which may not be exactly what \(host) runs.", mayDiffer: true)
+            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of the plugin \(plugin), which may not be exactly what \(host) runs.\(why)", mayDiffer: true)
         }
-        switch builds {
+        switch MeepBuild.compare(hostBuild, build) {
         case .different:
             let restart = subject.isHere ? " If Meep has been updated since \(host) started, restarting it runs the new one." : ""
-            return Note(text: "\(host) runs Meep \(hostBuild!), and this is the C# of this Mac's \(build!), so what \(host) runs may be different.\(restart)", mayDiffer: true)
+            return Note(text: "\(host) runs Meep \(hostBuild!.inFull), and this is the C# of this Mac's \(build!.inFull), so what \(host) runs may be different.\(restart)\(why)", mayDiffer: true)
+        case .same where !subject.isHere && build!.isExactly(hostBuild):
+            return Note(text: "This is this Mac's copy. \(host) runs the same build, \(build!.inFull), so it's what it runs.", mayDiffer: false)
         case .same where !subject.isHere:
             return Note(text: "This is this Mac's copy. \(host) runs the same version, \(build!), so it's most likely what it runs.", mayDiffer: false)
         case .unknown where !subject.isHere:
-            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of Meep's source, which may not be exactly what \(host) runs.", mayDiffer: true)
+            return Note(text: "\(host) is another machine, whose files aren't here. This is this Mac's copy of Meep's source, which may not be exactly what \(host) runs.\(why)", mayDiffer: true)
         case .same, .unknown:
             return nil
         }
@@ -293,10 +360,7 @@ public struct CodeSubject: Sendable, Equatable {
     /// yet has its C# too; otherwise as it runs.
     @MainActor
     public static func module(_ key: String, in pipeline: MeepPipeline, host: MeepHost?, document: MeeplangDocument?) -> CodeSubject? {
-        let isHere: Bool = switch host?.kind {
-        case .remote?: false
-        default: true
-        }
+        let isHere = host?.isElsewhere != true
         let title = host?.title ?? pipeline.host
         if let graph = document?.answer?.graph, let module = graph.modules.first(where: { $0.key == key }) {
             return CodeSubject(
@@ -332,6 +396,17 @@ public final class InflectionCode: Identifiable {
     public let entry: VerbEntry
     /// Whether the module the code level is about resolves to it.
     public let runsHere: Bool
+    /// Whether `entry` is from the module's host's own catalogue, rather than this Mac's.
+    public let isHosts: Bool
+    /// This Mac's entry for it, when `entry` is the host's: its C# stands in if the host's can't be read.
+    let copy: VerbEntry?
+    /// Why the host's own C# couldn't be read, when this Mac's copy is shown in its place.
+    public internal(set) var hostsProblem: SourceProblem?
+    /// A file on this Mac that holds the same text as the host's, to open in an editor.
+    public internal(set) var localTwin: String?
+    /// The line, from 1, of the method that handles each message, or that runs a source; nil if the class inherits it, or
+    /// its Meep doesn't say.
+    public internal(set) var handlerLine: Int?
     /// What reading its C# came to; nil while it's being read.
     public internal(set) var outcome: SourceOutcome?
     /// Its file's text, coloured.
@@ -339,9 +414,11 @@ public final class InflectionCode: Identifiable {
     /// Where its class is in the file, once read.
     public internal(set) var span: CSharpText.TypeSpan?
 
-    init(entry: VerbEntry, runsHere: Bool) {
+    init(entry: VerbEntry, runsHere: Bool, isHosts: Bool = false, copy: VerbEntry? = nil) {
         self.entry = entry
         self.runsHere = runsHere
+        self.isHosts = isHosts
+        self.copy = copy
     }
 
     public nonisolated var id: String { name }
@@ -353,7 +430,7 @@ public final class InflectionCode: Identifiable {
 
     /// The file's name, such as `Fetch.cs`.
     public var fileName: String? {
-        if let file = entry.source?.file { return (file as NSString).lastPathComponent }
+        if let file = entry.source?.file ?? entry.source?.path { return (file as NSString).lastPathComponent }
         return entry.source?.url.flatMap { URL(string: $0)?.lastPathComponent }
     }
 
@@ -362,11 +439,14 @@ public final class InflectionCode: Identifiable {
         span.map { $0.declaration + 1 } ?? entry.source?.line
     }
 
-    /// The file on this Mac, when that's where its C# came from.
+    /// The file on this Mac, when that's where its C# came from, or one that holds the same.
     public var localPath: String? {
         if case .loaded(let file)? = outcome, case .file(let path) = file.origin { return path }
-        return nil
+        return localTwin
     }
+
+    /// Whether its method runs a source, rather than handling each message.
+    public nonisolated var isSource: Bool { entry.kind == "source" }
 
     /// Where its C# came from, in a few words: `Fetch.cs on this Mac` or `GitHub, at 810c2fc (kept on this Mac)`.
     public var originText: String? {

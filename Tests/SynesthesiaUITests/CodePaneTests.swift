@@ -90,7 +90,7 @@ struct CodePaneTests {
         for (version, name) in [("2.0.52", "code-header-other-build"), ("2.0.60", "code-header-same-build")] {
             host.info = try await SimulatedHost(name: "lab", latency: .zero, version: version).info()
             let level = CodeLevel(subject: subject, continuum: continuum)
-            level.build = MeepVersion("2.0.60")
+            level.build = MeepVersion("2.0.60").map { MeepBuild($0) }
             await level.load(catalogue: Captured.verbs, library: SourceLibrary(cache: nil, fetcher: OneFile(data: Captured.fetch)))
             #expect(level.note?.mayDiffer == (version != "2.0.60"))
             try drawHeader(of: level, as: name)

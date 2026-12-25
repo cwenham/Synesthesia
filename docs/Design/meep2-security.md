@@ -193,7 +193,7 @@ Added 29 November 2026. What each answer changed. Still on `meep-security`, not 
   - **Auto** sets the host up through SSH (`HostSetup`, in `ContinuumKit`), with what the credential should hold: observe always, inject and control if ticked. It:
     1. makes Synesthesia's key in the Secure Enclave, the first time;
     2. asks the host's `meep trust issue` for a credential for it, sending the public key on standard input and reading the credential back, so nothing is copied by hand;
-    3. for a TLS host, trusts the daemon's certificate as it's first shown, as SSH trusts a host key. Prompt 10 in `meep2-prompts.md` asks Meep2 for a way to check it over SSH instead;
+    3. for a TLS host, trusts the daemon's certificate as it's first shown, as SSH trusts a host key. Since 25 December 2026 it's checked over SSH first, when the host's `meep` is 2.0.74 or later ([meep2-december.md](meep2-december.md#the-eighth-round-in-step-with-2074));
     4. for a TLS host, makes Synesthesia's client certificate the first time, keeping it and its key in your Keychain, and adds it to the host's trusted roots with `meep trust add-root`.
 
     Each step is a line in a box under the fields as it happens, with what failed and why if one does. A host reached through SSH as the daemon's own user needs none of this, and Auto says so; a tick ("The SSH user isn't the daemon's own") asks for a credential anyway. Setting a host up again reuses everything it made.

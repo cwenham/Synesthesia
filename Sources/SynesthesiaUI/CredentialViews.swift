@@ -501,6 +501,11 @@ struct HTTPSDraft: Equatable {
 
     var usesFile: Bool { clientCertificate == Self.fromFile }
 
+    /// The target to set up automatically, whose address may be left for the daemon to give.
+    var autoTarget: HTTPSTarget? {
+        address.trimmed.isEmpty ? HTTPSTarget(address: "") : target
+    }
+
     var target: HTTPSTarget? {
         let candidate = HTTPSTarget(
             address: address.trimmed, daemonCertificate: daemonCertificate.trimmed.isEmpty ? nil : daemonCertificate.trimmed,
@@ -527,6 +532,8 @@ struct HTTPSFields: View {
     var addressOnly = false
     /// Whether to show the address, or only the rest, as when it's asked for above.
     var showsAddress = true
+    /// Whether the address can be left empty, for the daemon to be asked for it.
+    var findsAddress = false
     @State private var identities: [Certificates.Identity] = []
     @State private var picking: Picked?
 
@@ -537,7 +544,8 @@ struct HTTPSFields: View {
 
     var body: some View {
         if showsAddress {
-            TextField("Address", text: $draft.address, prompt: Text("https://host:7380, as the daemon's listen setting has it"))
+            TextField("Address", text: $draft.address, prompt: Text(findsAddress
+                ? "Found through SSH, unless given" : "https://host:7380, as the daemon's listen setting has it"))
                 .help("The daemon's listen address, with the name it's reached by, which must be one of its machine's names or in its meep-names setting.")
         }
         if !addressOnly {
@@ -679,7 +687,7 @@ struct SetupLog: View {
 
     static func explanation(tls: Bool, host: String) -> String {
         tls
-            ? "Synesthesia logs in to \(host)'s machine with ssh and asks its meep to issue a credential for Synesthesia's key, kept in this Mac's Secure Enclave. It then trusts the daemon's certificate as it's first shown, makes a client certificate in your Keychain, and adds it to the daemon's trusted roots."
+            ? "Synesthesia logs in to \(host)'s machine with ssh and asks its meep to issue a credential for Synesthesia's key, kept in this Mac's Secure Enclave. It trusts the daemon's certificate once it matches the one its meep says it has, and if the daemon takes client certificates, makes one in your Keychain and adds it to the daemon's trusted roots."
             : "Synesthesia logs in to \(host)'s machine with ssh and asks its meep to issue a credential for Synesthesia's key, kept in this Mac's Secure Enclave. Through SSH as the daemon's own user, none is needed."
     }
 }

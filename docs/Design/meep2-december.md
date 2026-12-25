@@ -1,6 +1,6 @@
 # Following Meep2 from phase 7 to December
 
-Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. The fifth is versions, on `claude/meep-builds`, which starts from the fourth. The sixth is listeners and the pipelines' own MCP servers, on `claude/mcp-servers`, which starts from the fifth. Those six are on `main` at 232ebb1. The seventh is scripts coloured as Lua, on `claude/lua-colouring`.
+Written 24 December 2026, against Meep2 at 5c3aa9d (`synesthesia-handover.md` there, "Since phase 7"). The first round is what could have looked wrong with a current daemon, the new fields of the graph and the verb catalogue, and the simulated host; it's on the branch `claude/meep2-december`. The second is the drawing convention; it's on `claude/drawing-convention`, which starts from the first. The third is groups of daemons, on `claude/daemon-groups`, which starts from the second and is written against Meep2 at c4f5fe8. The fourth is saved state and state machines, on `claude/saved-state`, which starts from the third. The fifth is versions, on `claude/meep-builds`, which starts from the fourth. The sixth is listeners and the pipelines' own MCP servers, on `claude/mcp-servers`, which starts from the fifth. Those six are on `main` at 232ebb1. The seventh is scripts coloured as Lua, on `claude/lua-colouring`. The eighth takes up what Meep2 built for Synesthesia's own asks, on `claude/meep-in-step`, against Meep2 at bdef38a (2.0.74).
 
 ## The first round
 
@@ -129,6 +129,37 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **The script's last line** wasn't lit with the rest when its module was selected on the canvas.
 - **Moving one by dragging** indented the lines between ``` that sit further left than them, which changed the text in the script's long strings (`BranchMove`).
 
+## The eighth round: in step with 2.0.74
+
+Meep2 built prompts 9, 10, 12 and 13, and Synesthesia now uses them. With an older daemon, each works as it did before.
+
+**What a host really runs.** A module on another host showed this Mac's copy of its C#, with a warning.
+
+- **The host's own C# is shown,** from its own catalogue (`GET /verbs`) and the commit it was built from. So is that of a plugin this Mac hasn't got, if the plugin has SourceLink. It's asked for when the host is another machine, or a daemon here that runs another build than this Mac's `meep`, and kept until the daemon restarts or the pipeline's graph changes.
+- **This Mac's copy stands in** when the host's can't be read, such as a commit that isn't on GitHub yet. The note says which is shown, and why.
+- **Builds are compared by commit,** so two that share a `2.0.N` are told apart, and "the same" is now certain. The commit is in the mesh table's help and in what Claude's tools say.
+- **"handles at N"** in the code pane's header goes to the method that handles each message (`runs at N` for a source). A daemon gives the first line of the method's code, so its name is looked for above that (`CSharpText.memberLine`).
+- **Claude's tools:** `describe_verbs`, with a pipeline's address, describes the host's own verbs and says so. `read_inflection_source` gives `handlerLine` and `whatTheHostRuns`.
+
+**Which module made a message.** Tapped messages say it by key, and for one from another daemon, by its pipeline and daemon too.
+
+- **Each ancestor names its maker,** on whichever host: "Tick from Beds, in greenhouse on Lab". Clicking it goes there and picks the module out, when that host is followed.
+- **An older daemon** gives only a name, which is worked out as before.
+- **Claude's `sample_tap`** gives makers' addresses.
+
+**Setting a host up over TLS (Auto).** Its certificate was trusted as first shown.
+
+- **It's checked first,** against what `meep daemon listener --json` says over SSH. Another certificate is refused, and nothing is kept.
+- **The address can be left empty.** The daemon's own are tried, the name used for ssh first, and one that answers with the right certificate, for that name, is used.
+- **No client certificate is made** when the daemon says it never asks for one.
+- **A `meep` before 2.0.74** isn't asked, since before 2.0.70 the command would start a daemon. Its certificate is trusted as first shown, and the log says so.
+
+**Also:**
+
+- **`machine` blocks** are coloured, the Lua in them included, with no change here.
+- **`received` includes what a gate refused,** so the simulated host counts that way too.
+- **Fixed:** hosts reached over TLS counted as this Mac when saying whose C# was shown, so there was no warning for them.
+
 ## Tests
 
 - **The full suite** passes, with new tests for most of the above. The inspector's modifiers, the message view's row and putting saved probes back have none of their own. The graphs (`december-graph.json`, `copies-graph.json`) were captured from a daemon built at 5c3aa9d.
@@ -141,6 +172,8 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **Saved state:** `SavedStateTests`, `StateViewsTests` and the tools' tests use the simulated host. `state.json`, `state-entries.json` and `machines.json` were captured from a daemon built at c4f5fe8, just after a `Batch` was taken out of its pipeline. `LiveStateTests` passed against that daemon: every container was matched with its module, and both machines were found.
 - **Versions:** `LiveBuildTests` compared a daemon built from Meep2's `main` at eaa6507 (2.0.64) with this Mac's installed `meep` (2.0.44), which differ, and with its own build, which doesn't.
 - **Listeners:** `LiveListenerTests` matched a real daemon's listeners with their modules: a Listen, and an MCP server announced by Meep2's test plugin, which names no secret and serves nothing.
+- **The eighth round:** `HostVerbsTests`, `DaemonListenerTests` (a stand-in for ssh, and a TLS server on this Mac), `HostContractTests`, `MessageFamilyTests`, and more in `CodeLevelTests`, `MCPTests` and `CodeToolTests`. `info-build.json`, `tap-from.json`, `host-verbs.json` and the tokens of `machines.meep` were captured from 2.0.74.
+- **Against real 2.0.74 daemons:** `LiveOriginTests` followed a message from one daemon back to the other that sent it over `meep://`. `LiveSetupTests` set up a test copy on a Raspberry Pi, finding its address and checking its certificate. The other live tests that need one daemon or `meep lsp` pass too.
 - **Scripts:** `ScriptTests` checks the lexer, and the colouring of `scripts.meep` with the tokens a real `meep lsp` (2.0.64) gave for it. `LiveScriptTests` does the same with the server running, and while the text is edited.
 
 ## Not checked
@@ -151,8 +184,10 @@ This Mac's version is from `meep --version`, run once each time `meep lsp` start
 - **Saved state with a credential, or in a group:** the real daemon was reached as its own user, who may read everything. The refusal, and state that merges with a group's, are tested only with the simulated host, and no real credential has been issued with the "saved state" box ticked.
 - **The State and Machines tabs in the app:** I looked at pictures of them, but haven't clicked through them. The same goes for the Listeners tab, the mesh table's Meep column, and the script colours and lit lines in the text view.
 - **A real `Serve.MCP`:** it takes a secret from a vault, so the plugin's own module, and a secret's name from a real daemon, are untried.
-- **Which module made a message** that came by `meep://` or `Replay`: tested with graphs made in the tests.
+- **The eighth round in the app:** I looked at pictures of an ancestor's line and the empty address field, but didn't open the app. Going to a module on another host by clicking an ancestor, the "handles at" link and the Auto tab itself are untried there.
+- **A host's C# read from GitHub at its own commit:** the tests stand in for GitHub. The address and lines a real daemon gave for `Fetch.HTTP` were checked against GitHub by hand, and are right.
+- **A message from a real recording:** only one from another daemon was tried.
 
 ## What's left
 
-Nothing on the list this began with. Two gaps are Meep2's to fill: prompts 12 and 13 in [meep2-prompts.md](meep2-prompts.md). Ideas for later are in [ToDo.md](../ToDo.md).
+Nothing on the list this began with. What's open between Synesthesia and Meep2 is at the top of [meep2-prompts.md](meep2-prompts.md#where-it-stands-25-december-2026). Ideas for later are in [ToDo.md](../ToDo.md).

@@ -4,7 +4,8 @@ import MeepClient
 import Testing
 @testable import CodeEditing
 
-/// Lua within Meeplang. `scripts.meep`'s tokens are `meep lsp`'s own, from Meep2 2.0.64.
+/// Lua within Meeplang. The fixtures' tokens are `meep lsp`'s own: `scripts.meep`'s from Meep2 2.0.64, and the same
+/// from 2.0.74, as are those of `machines.meep`.
 @Suite("Scripts, coloured as Lua")
 struct ScriptTests {
     private func lua(_ text: String) -> [String] {
@@ -36,14 +37,14 @@ struct ScriptTests {
         #expect(lua("'a\\") == ["'a\\ string"], "a string cut off at its escape")
     }
 
-    /// `scripts.meep` as `meep lsp` answers for it, with its scripts coloured.
-    private func fixture() throws -> (text: String, given: [Highlight], coloured: [Highlight]) {
+    /// A fixture as `meep lsp` answers for it, with its scripts coloured.
+    private func fixture(_ name: String = "scripts") throws -> (text: String, given: [Highlight], coloured: [Highlight]) {
         struct Tokens: Decodable {
             var legend: SemanticTokensLegend
             var data: [Int]
         }
-        let text = try String(contentsOf: CodeFixtures.url("scripts.meep"), encoding: .utf8)
-        let tokens = try JSONDecoder().decode(Tokens.self, from: Data(contentsOf: CodeFixtures.url("scripts-tokens.json")))
+        let text = try String(contentsOf: CodeFixtures.url("\(name).meep"), encoding: .utf8)
+        let tokens = try JSONDecoder().decode(Tokens.self, from: Data(contentsOf: CodeFixtures.url("\(name)-tokens.json")))
         let lines = LineIndex(text)
         let given = Highlight.from(tokens.data, legend: tokens.legend, lines: lines)
         return (text, given, Highlight.colouringScripts(given, in: text, lines: lines))
@@ -76,6 +77,22 @@ struct ScriptTests {
         let gone = given.filter { !kept.contains($0) }
         #expect(gone.map { String(decoding: units[$0.range], as: UTF16.self) } == ["'return msg.Count .. ''é'' -- done'"])
         #expect(!words.contains { $0.hasPrefix("<p>") || $0.hasPrefix("{{") }, "a Liquid template's lines stay plain")
+    }
+
+    /// A machine's states and moves can have scripts, which end where the state's own lines go on.
+    @Test func aMachinesScriptsAreColouredToo() throws {
+        let (text, given, coloured) = try fixture("machines")
+        let units = Array(text.utf16)
+        let scripts = EmbeddedScript.find(in: units, lines: LineIndex(text), highlights: given).map { script in
+            String(decoding: units[script.range], as: UTF16.self).trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        }
+        #expect(scripts.count == 2 && scripts[1] == [#"return "off""#])
+        #expect(scripts[0].count == 2 && scripts[0][0] == #"-- on "push" -> off"# && scripts[0][1].hasSuffix("end"))
+        let words = coloured.map { "\(String(decoding: units[$0.range], as: UTF16.self)) \($0.style)\($0.isScript ? " lua" : "")" }
+        #expect(words.contains(#"-- on "push" -> off comment lua"#) && words.contains("then keyword lua"))
+        // The machine's own are Meeplang's still, on the line after the script as before it.
+        #expect(words.contains("machine keyword") && words.contains("remember keyword") && words.contains("to keyword"))
+        #expect(zip(coloured, coloured.dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound })
     }
 
     /// While a line under a script can't be read, it has no colours either: its indent says it isn't the script's.

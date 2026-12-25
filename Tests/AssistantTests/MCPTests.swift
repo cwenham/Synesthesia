@@ -61,11 +61,12 @@ final class TestViewer: Viewer {
     private var session: HostSession?
 
     /// Counts come every 40 ms for every pipeline, or with `slowly`, only totals unless a pipeline is watched. Named
-    /// `simulated`, the demo's flows between its pipelines are known; with `flows`, every pipeline's places come too.
-    init(slowly: Bool = false, name: String = "sim", flows: Bool = false, version: String = "simulated", and more: [PipelineSpec] = []) async throws {
+    /// `simulated`, the demo's flows between its pipelines are known; with `flows`, every pipeline's places come too. With
+    /// a `catalogue`, the host says what its own Meep has.
+    init(slowly: Bool = false, name: String = "sim", flows: Bool = false, version: String = "simulated", catalogue: [VerbEntry]? = nil, and more: [PipelineSpec] = []) async throws {
         canvasStage = ContinuumStage(continuum: continuum)
         let host = continuum.add(host: name, title: "Simulated", kind: .simulated)
-        let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more, version: version)
+        let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more, version: version, commit: catalogue == nil ? nil : "bdef38aad95954b2", catalogue: catalogue)
         let settings: HostSession.Settings = slowly ? .init(replanEvery: .milliseconds(50), rateScale: 2)
             : .init(leastDetail: .modules, replanEvery: .milliseconds(50), rateScale: 0.1, leastFlowDetail: flows ? .close : .none)
         let session = HostSession(host: host, settings: settings) { link }
@@ -542,6 +543,26 @@ struct ToolTests {
         #expect(refused.isError)
         let (_, noModule) = try await call(registry, "sample_tap", ["address": "ticker"])
         #expect(noModule.isError)
+    }
+
+    /// Who made each message is told by address, whichever host it's on, so Claude can go on to look at it.
+    @Test func aTappedMessageSaysWhichModuleMadeIt() async throws {
+        let me = SimulatedHost.id(for: "sim")
+        let office = PipelineSpec(name: "office", modules: [
+            .init("Listen", .inlet, name: "Frames", rate: 20, address: "meep://0.0.0.0:7380/Frames", clients: [.meep(me, "orders", "m3", share: 1)]),
+            .init("Listen", .inlet, name: "Strays", rate: 20, address: "meep://0.0.0.0:7380/Strays", clients: [.meep("7c3e9a1b", "collector", "m2", share: 1)]),
+        ])
+        let viewer = try await TestViewer(slowly: true, and: [office])
+        defer { viewer.stop() }
+        let registry = ContinuumTools.registry(for: viewer)
+        func first(from module: String) async throws -> JSONValue? {
+            try await call(registry, "sample_tap", ["address": .string("office/\(module)"), "seconds": 10, "limit": 1]).0?["messages"]?.array?.first
+        }
+        let frames = try await first(from: "m1")
+        #expect(frames?["emittedBy"]?.string?.contains("meep://sim/office/m1") == true)
+        #expect(frames?["fam"]?.array?.first?.string?.contains("meep://sim/orders/m3") == true)
+        let strays = try await first(from: "m2")
+        #expect(strays?["fam"]?.array?.first?.string?.contains("collector on a host not followed here") == true)
     }
 
     @Test func pipelinesOwnMCPServersAreListedWithTheirHost() async throws {

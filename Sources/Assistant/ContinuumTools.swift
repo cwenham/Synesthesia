@@ -154,7 +154,7 @@ public enum ContinuumTools {
                         }),
                     ]
                     if let info = host.info {
-                        entry["meepVersion"] = .string(info.version)
+                        entry["meepVersion"] = .string(info.build?.inFull ?? info.version)
                         if let client = info.client { entry["connectedAs"] = .string(client) }
                         entry["mayDo"] = .array(DaemonPermission.allCases.filter(info.holds).map { .string($0.shortName) })
                     }
@@ -242,7 +242,7 @@ public enum ContinuumTools {
     static func describeVerbs(_ viewer: Viewer) -> Tool {
         Tool(
             name: "describe_verbs", title: "Describe Meeplang's verbs",
-            description: "What each verb and inflection does, from Meep's catalogue: its role, its parameters with their types, defaults and descriptions, the message types it takes and emits, and where its C# is. Give a verb, such as Fetch or Fetch.HTTP, for one; leave it out for a list of all. With a pipeline's address, it includes the verbs its plugins add.",
+            description: "What each verb and inflection does, from Meep's catalogue: its role, its parameters with their types, defaults and descriptions, the message types it takes and emits, and where its C# is. Give a verb, such as Fetch or Fetch.HTTP, for one; leave it out for a list of all. With a pipeline's address, it includes the verbs its plugins add, and they're those of the Meep its host runs, when that isn't this Mac's and its daemon says.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -254,16 +254,20 @@ public enum ContinuumTools {
             guard let language = viewer.language else { throw ToolError("This app has no language server to ask.") }
             var uri: String?
             var host: MeepHost?
+            var pipeline: MeepPipeline?
             if arguments["address"] != nil {
-                let (found, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
-                host = found
+                (host, pipeline, _) = try resolve(arguments["address"], in: viewer, needsPipeline: true)
                 uri = viewer.document(for: pipeline!)?.uri ?? MeepLanguageServer.uri(forPath: pipeline!.path)
             }
+            let here = await language.learnBuild()
+            let own = await host?.verbs(for: pipeline, unlessThoseOf: here)
             let verbs: [VerbEntry]
-            do {
-                verbs = try await language.verbs(for: uri)
-            } catch {
-                throw ToolError("meep lsp couldn't be asked: \(error.localizedDescription)")
+            if let own { verbs = own } else {
+                do {
+                    verbs = try await language.verbs(for: uri)
+                } catch {
+                    throw ToolError("meep lsp couldn't be asked: \(error.localizedDescription)")
+                }
             }
             guard let asked = arguments["verb"]?.string?.trimmingCharacters(in: .whitespaces), !asked.isEmpty else {
                 // All of them, briefly.
@@ -281,10 +285,11 @@ public enum ContinuumTools {
                 throw ToolError("There's no verb called \(asked). There are: \(Set(verbs.map(\.verb)).sorted().joined(separator: ", ")).")
             }
             let answer = ToolResult.json(.array(matches.map(describe)))
-            // The catalogue is this Mac's, so say so when the pipeline's host runs another build.
-            let here = await language.learnVersion(), there = host?.info?.build
-            guard let host, let here, let there, MeepVersion.compare(there, here) == .different else { return answer }
-            return ToolResult(answer.content + [.text("This is from this Mac's Meep, \(here). \(host.title) runs \(there), where these may differ.")])
+            // Say whose Meep it is when there are two, and that they may differ when the host didn't say what it has.
+            guard let host, let there = host.info?.build else { return answer }
+            if own != nil { return ToolResult(answer.content + [.text("This is from the Meep \(host.title) runs, \(there.inFull).")]) }
+            guard let here, MeepBuild.compare(there, here) == .different else { return answer }
+            return ToolResult(answer.content + [.text("This is from this Mac's Meep, \(here.inFull). \(host.title) runs \(there.inFull), where these may differ.")])
         }
     }
 
@@ -307,7 +312,7 @@ public enum ContinuumTools {
         if let description = verb.description { entry["description"] = .string(description) }
         if let needs = verb.permissionNote { entry["permissions"] = .string(needs) }
         if let trust = verb.trustNote { entry["trust"] = .string(trust) }
-        if let file = verb.source?.file { entry["source"] = .string(verb.source?.line.map { "\(file):\($0)" } ?? file) }
+        if let file = verb.source?.file ?? verb.source?.path { entry["source"] = .string(verb.source?.line.map { "\(file):\($0)" } ?? file) }
         return .object(entry)
     }
 
@@ -492,7 +497,7 @@ public enum ContinuumTools {
     static func sampleTap(_ viewer: Viewer) -> Tool {
         Tool(
             name: "sample_tap", title: "Sample a module's messages",
-            description: "Opens a debug tap on a module for a few seconds and returns the real messages it emits or passes on: each one's type, time, the module that made it, its content (long text cut short) and its nearest ancestors (fam). A tap never slows the pipeline; if it falls behind it leaves messages out and says how many. These are real message contents, which may be sensitive: quote only what you need. To see what goes to an @errors module, use the condition msg is ErrorMessage.",
+            description: "Opens a debug tap on a module for a few seconds and returns the real messages it emits or passes on: each one's type, time, the module that made it, its content (long text cut short) and its nearest ancestors (fam), with the address of the module that made each when it's known, which may be in another pipeline or on another host. A tap never slows the pipeline; if it falls behind it leaves messages out and says how many. These are real message contents, which may be sensitive: quote only what you need. To see what goes to an @errors module, use the condition msg is ErrorMessage.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -540,11 +545,11 @@ public enum ContinuumTools {
             timer.cancel()
             return .json([
                 "module": .string(pipeline!.address.module(module.key).description),
-                "messages": .array(messages.map(describe)),
+                "messages": .array(messages.map { describe($0, tappedAt: module.key, of: pipeline!, in: viewer.continuum) }),
                 "leftOut": .number(Double(max(dropped, 0))),
                 "note": .string(messages.isEmpty ? "No messages in \(Int(seconds)) seconds\(condition == nil ? "" : " that met the condition")."
                     : "Newest last. These are real message contents."
-                        + (pipeline!.graph?.carriesOthersMessages(outOf: module.key) == true
+                        + (messages.contains { $0.module == nil && $0.from == nil } && pipeline!.graph?.carriesOthersMessages(outOf: module.key) == true
                             ? " Some may have come here whole from another pipeline or a recording, so emittedBy and fam can name that one's modules rather than this one's." : "")),
             ])
         }
@@ -668,15 +673,28 @@ public enum ContinuumTools {
         return .object(entry)
     }
 
-    static func describe(_ message: TappedMessage) -> JSONValue {
+    /// A message a tap on `key`'s module saw, with the address of the module that made it and each ancestor, when that's
+    /// known.
+    static func describe(_ message: TappedMessage, tappedAt key: String, of pipeline: MeepPipeline, in continuum: Continuum) -> JSONValue {
+        func maker(_ made: some MadeMessage, called name: String?) -> String? {
+            guard let name else { return nil }
+            switch pipeline.graph?.maker(of: made, tappedAt: key) {
+            case .module(let key)?:
+                return "\(name) (\(pipeline.address.module(key)))"
+            case .elsewhere(let origin)?:
+                return "\(name), in \(continuum.place(of: origin))\(continuum.address(of: origin).map { " (\($0))" } ?? "")"
+            default:
+                return name
+            }
+        }
         var entry: [String: JSONValue] = [
             "type": .string(message.typeName), "id": .string(message.id),
             "created": .string(Self.preciseTime.string(from: message.created)),
         ]
-        if let from = message.emittedBy { entry["emittedBy"] = .string(from) }
+        if let from = maker(message, called: message.emittedBy) { entry["emittedBy"] = .string(from) }
         if let content = message.content { entry["content"] = content }
         if let fam = message.fam, !fam.isEmpty {
-            entry["fam"] = .array(fam.map { .string("\($0.type)\($0.emittedBy.map { " from " + $0 } ?? "")") })
+            entry["fam"] = .array(fam.map { ancestor in .string("\(ancestor.type)\(maker(ancestor, called: ancestor.maker).map { " from " + $0 } ?? "")") })
         }
         return .object(entry)
     }
