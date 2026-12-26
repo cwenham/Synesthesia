@@ -53,7 +53,7 @@ struct CountSetTests {
         #expect(counts.rate("received") == 0)
         #expect(counts["received"] == 200)
         counts.read(["busy": nil], at: 3)
-        #expect(counts.values["busy"] == nil, "null means it's gone")
+        #expect(counts.value("busy") == nil, "null means it's gone")
     }
 }
 

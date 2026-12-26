@@ -12,6 +12,8 @@ struct Materials {
     private(set) var particle: CustomMaterial
     private(set) var glyph: CustomMaterial
     private(set) var ground: CustomMaterial
+    private(set) var haze: CustomMaterial
+    private(set) var star: CustomMaterial
 
     /// Compiles them off the main thread, one after another: asked for several at once, RealityKit now and then fails to load
     /// one, or crashes. `atlas` holds the glyphs that text is drawn from.
@@ -24,9 +26,10 @@ struct Materials {
         particle = Self.flat(try await Self.program("particle_surface", .unlit, isFlat: true, in: library))
         glyph = Self.flat(try await Self.program("glyph_surface", .unlit, isFlat: true, in: library))
         glyph.custom.texture = .init(atlas)
-        ground = CustomMaterial(program: try await Self.program("ground_surface", .lit, in: library))
         // Nothing's under it, so it needn't hide anything: a particle facing the view would lose its lower half in it.
-        ground.writesDepth = false
+        ground = Self.flat(try await Self.program("ground_surface", .lit, isFlat: true, in: library))
+        haze = Self.flat(try await Self.program("haze_surface", .unlit, isFlat: true, in: library))
+        star = Self.flat(try await Self.program("star_surface", .unlit, isFlat: true, in: library))
     }
 
     private nonisolated static func program(
@@ -54,7 +57,9 @@ struct Materials {
         plate.custom.value = [everywhere, 0, 0, 0]
         particle.custom.value = [everywhere, land.x, land.y, land.z]
         glyph.custom.value = [everywhere, land.x, land.y, land.z]
-        ground.custom.value = [everywhere, land.x, land.y, land.z]
+        ground.custom.value = [everywhere, 0, 0, 0]
+        let sky = theme.canvas.background
+        haze.custom.value = [0, sky.x, sky.y, sky.z]
     }
 }
 
@@ -67,6 +72,8 @@ struct Kernels {
     let particles: MTLComputePipelineState
     let streams: MTLComputePipelineState
     let glyphs: MTLComputePipelineState
+    let ground: MTLComputePipelineState
+    let stars: MTLComputePipelineState
 
     init(device: MTLDevice) async throws {
         let library = try await device.makeLibrary(source: kernelSource, options: nil)
@@ -80,6 +87,8 @@ struct Kernels {
         particles = try await kernel("place_particles")
         streams = try await kernel("place_streams")
         glyphs = try await kernel("place_glyphs")
+        ground = try await kernel("place_ground")
+        stars = try await kernel("place_stars")
     }
 
     /// The pattern ``tiles`` follows for tiles shaped as `prism` is.

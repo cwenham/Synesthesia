@@ -92,11 +92,20 @@ public final class ContinuumStage {
     @ObservationIgnored var districtPlaces: [String: Placed] = [:]
     @ObservationIgnored var everything: CGRect = .zero
     @ObservationIgnored private var signature = ""
+    /// Whether what they're packed by may have changed.
+    @ObservationIgnored private var needsPacking = true
+    /// Each host with its pipelines, and their stages, listed again when any come or go.
+    @ObservationIgnored private var listed: [(host: MeepHost, pipelines: [(MeepPipeline, PipelineStage)])] = []
+    @ObservationIgnored private let listWatch = ChangeWatch()
+    /// The flows between hosts, which pull them together: which hosts, and whether seen, not how busy, so the mesh moves only when
+    /// what talks to what changes.
+    @ObservationIgnored private var edges: [ForceLayout.Edge] = []
 
     /// The flows and the boundary, worked out from the Continuum four times a second: views beside the canvas read
     /// them from here rather than working them out on every update.
     public private(set) var flowMap = FlowMap()
-    @ObservationIgnored private var flowMapAt: Double = -.infinity
+    @ObservationIgnored private let flowFollower = FlowFollower()
+    @ObservationIgnored private var groupsAt: Double = -.infinity
     /// The Raft groups among the hosts, the lines between their members, and where each pipeline they share stands,
     /// worked out with the flows.
     public private(set) var groups: [DaemonGroup] = []
@@ -106,6 +115,9 @@ public final class ContinuumStage {
     @ObservationIgnored var endpointPlaces: [String: Placed] = [:]
     @ObservationIgnored var endpointAngles: [String: Double] = [:]
     @ObservationIgnored var boundarySignature = ""
+    @ObservationIgnored var boundaryIsStale = true
+    /// Endpoints' rates in words, until the flows change.
+    @ObservationIgnored var endpointLines: [String: String] = [:]
     /// Where the mesh's hosts are, with room for their headers: the region the boundary sits round.
     @ObservationIgnored var meshBounds: CGRect = .zero
     /// Particles along each flow and boundary link, worked out in points on screen.
@@ -195,11 +207,23 @@ public final class ContinuumStage {
         self.time = time
         if Theme.current != theme { theme = Theme.current; signature = "" }
         advanceStars(by: elapsed)
-        if time - flowMapAt > 0.25 || time < flowMapAt {
-            flowMapAt = time
-            let map = continuum.flowMap()
-            if map != flowMap { flowMap = map }
+        let newMap = flowFollower.next(of: continuum, at: time, after: flowMap)
+        if let newMap {
+            flowMap = newMap
+            boundaryIsStale = true
+            endpointLines = [:]
+        }
+        let groupsAreDue = time - groupsAt > 0.25 || time < groupsAt
+        if groupsAreDue {
+            groupsAt = time
             followGroups()
+        }
+        if newMap != nil || groupsAreDue {
+            let edges = hostEdges()
+            if edges != self.edges {
+                self.edges = edges
+                needsPacking = true
+            }
         }
         layOut()
         placeBoundary()
@@ -548,14 +572,27 @@ public final class ContinuumStage {
     /// Packs each host's pipelines into districts, and the hosts into the mesh, when what's there or its sizes change.
     /// Districts and hosts that move ease to their new places, and pipelines' tiles with them.
     func layOut() {
+        if listWatch.isStale {
+            let hosts = listWatch.read { continuum.hosts.map { ($0, $0.pipelines) } }
+            listed = hosts.map { host, pipelines in (host, pipelines.map { ($0, stage(for: $0)) }) }
+            needsPacking = true
+        }
+        for (_, pipelines) in listed { for (_, stage) in pipelines where stage.prepare(at: time) { needsPacking = true } }
+        // Its signature is emptied when a stage or the theme is new.
+        guard needsPacking || signature.isEmpty else { return }
+        needsPacking = false
+        pack()
+    }
+
+    /// Packs them as they're listed and sized now.
+    private func pack() {
         let look = theme.continuum
         var hostSizes: [(host: MeepHost, size: CGSize, districts: [(MeepPipeline, CGRect)])] = []
+        // Told apart from how they were last packed by what decides it, so the view isn't moved for nothing.
         var key = "\(look.hostGap),\(look.districtGap)"
-        for host in continuum.hosts {
+        for (host, pipelines) in listed {
             var sizes: [(MeepPipeline, CGSize)] = []
-            for pipeline in host.pipelines {
-                let stage = stage(for: pipeline)
-                stage.prepare(at: time)
+            for (pipeline, stage) in pipelines {
                 let content = stage.layoutBounds.isEmpty ? CGSize(width: 260, height: 120) : stage.layoutBounds.size
                 let size = CGSize(width: max(content.width + look.districtPadding * 2, 320),
                                   height: content.height + look.districtPadding * 2 + look.districtHeader)
@@ -569,11 +606,8 @@ public final class ContinuumStage {
             let content = packed.width > 0 ? packed : CGSize(width: 520, height: 160)
             let size = CGSize(width: max(content.width + look.hostPadding * 2, 760), height: content.height + look.hostPadding + look.hostHeader)
             hostSizes.append((host, size, districts))
-            key += "#\(host.name):\(host.pipelines.count)"
+            key += "#\(host.name):\(pipelines.count)"
         }
-        // The flows between hosts pull them together: which hosts, and whether seen, not how busy, so the mesh moves
-        // only when what talks to what changes.
-        let edges = hostEdges()
         key += "~" + edges.map { "\($0.a)>\($0.b):\($0.weight)" }.joined(separator: ",")
         guard key != signature else { return }
         let first = signature.isEmpty && hostPlaces.isEmpty

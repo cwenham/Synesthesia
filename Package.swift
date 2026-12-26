@@ -72,6 +72,9 @@ let package = Package(
         // What the test targets share: the gate that keeps only a few tests running simulated hosts at once.
         .target(name: "TestSupport", dependencies: ["ContinuumKit", "Simulation"], path: "Tests/TestSupport"),
 
+        // How long both views take to draw, and the tables under them: swift run -c release measure.
+        .executableTarget(name: "measure", dependencies: ["SynesthesiaUI", "RealityStage", "MetalStage", "Stage", "ContinuumKit", "Simulation"], path: "Tests/Measure"),
+
         .testTarget(name: "TransportTests", dependencies: ["Transport"]),
         .testTarget(name: "CredentialsTests", dependencies: ["Credentials"], resources: [.copy("Fixtures")]),
         .testTarget(name: "LanguageClientTests", dependencies: ["LanguageClient", "Transport", "MeepClient"], resources: [.copy("Fixtures")]),

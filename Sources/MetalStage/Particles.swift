@@ -97,7 +97,7 @@ float particleAlpha(float2 local, int style, float r, float px) {
 """#
 
 /// A particle as the shaders read it.
-package struct ParticleInstance: Equatable, Sendable {
+package struct ParticleInstance: Equatable, Sendable, BitwiseCopyable {
     package var color: SIMD4<Float>
     package var position: SIMD2<Float>
     package var direction: SIMD2<Float>
@@ -119,7 +119,7 @@ package struct ParticleInstance: Equatable, Sendable {
 /// Streams as the shaders read them: a record for each and all their paths' points, from which the GPU places every
 /// particle, however many there are.
 package struct StreamBatch: Equatable, Sendable {
-    package struct Stream: Equatable, Sendable {
+    package struct Stream: Equatable, Sendable, BitwiseCopyable {
         package var color: SIMD4<Float>
         var pointStart: Int32
         var pointCount: Int32
@@ -141,7 +141,15 @@ package struct StreamBatch: Equatable, Sendable {
     /// How many particles they have between them.
     package private(set) var count = 0
 
-    package init(_ list: [ParticleStream] = []) {
+    package init(_ list: [ParticleStream] = []) { add(list) }
+
+    package mutating func removeAll() {
+        streams.removeAll(keepingCapacity: true)
+        points.removeAll(keepingCapacity: true)
+        count = 0
+    }
+
+    package mutating func add(_ list: [ParticleStream]) {
         for stream in list {
             let (path, particles) = (stream.path, stream.count)
             guard particles > 0 else { continue }
@@ -151,7 +159,7 @@ package struct StreamBatch: Equatable, Sendable {
                 phase: Float(stream.phase), size: Float(stream.size), length: Float(path.length),
                 startHeight: Float(path.startHeight), endHeight: Float(path.endHeight), lift: Float(path.lift)
             ))
-            points += zip(path.points, path.lengths).map { SIMD4(Float($0.x), Float($0.y), Float($1), 0) }
+            for (point, along) in zip(path.points, path.lengths) { points.append(SIMD4(Float(point.x), Float(point.y), Float(along), 0)) }
             count += particles
         }
     }

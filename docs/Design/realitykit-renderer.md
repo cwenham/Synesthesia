@@ -238,6 +238,43 @@ In `Stage`, with nothing RealityKit-specific:
 - **On Intel Macs, aim for 60 Hz.** On the iMac Pro, the City view in a full 5K window mostly held 60 Hz, but not always.
 - **The starfield** becomes a dome of particles, and the dot grid becomes the ground's material.
 
+**Done 26 December 2026,** measured on the iMac Pro only. The 120 Hz goal is still to be tested, on a Mac that can show it.
+
+**How to measure:** `swift run -c release measure [demo|mesh|worst|table]`, in `Tests/Measure`. It draws both views off screen as fast as they go, at 1300 × 860 points. Milliseconds are the main thread's CPU for each frame, the median. The Mac was hot throughout, and macOS held the processor to between 28% and 57% of its speed for the "after" runs (the `speed` column), so a cool Mac does better than this:
+
+| Scene | View | Before: stage + drawing | After: stage + drawing | Frames a second |
+|---|---|---|---|---|
+| One pipeline | Flat | 2.7 + 2.1 ms | 1.9 + 0.7 ms | 158 → 136 |
+| One pipeline | City, from above | 3.8 + 6.7 | 2.8 + 3.5 | 44 → 37 |
+| A host's 4 pipelines | City, low | 5.2 + 7.3 | 3.3 + 3.2 | 41 → 54 |
+| One pipeline of 10 hosts' 400 (10,400 modules) | Flat | 1,712 + 134 | 49 + 1.9 | under 1 → 14 |
+| One host of the 10 | Flat | 1,880 + 4.2 | 49 + 1.8 | under 1 → 16 |
+| All 10 hosts | Flat | 2,204 + 20 | 185 + 20 | under 1 → 4 |
+| All 10 hosts | City, low | 2,388 + 54 | 243 + 20 | under 1 → 3 |
+| 10,000 tiles and 50,000 particles at once | Flat | 2.4 + 8.7 | 7.1 + 7.2 | 54 → 47 |
+| 10,000 tiles and 50,000 particles at once | City, low | 2.3 + 25 | 2.4 + 17 | 21 → 21 |
+
+**What was slow, and what was done:**
+
+- **Working out flows** compared every module with every Listen. `FlowMapBuilder` looks them up instead, on another thread once there are more than 500 modules (`FlowFollower`), and their lines are skipped before their points are worked out if they're out of sight (`FlowPath`).
+- **Every frame looked again at every pipeline's modules.** `ChangeWatch` says when something read from the model has changed, so it's only looked at then. A pipeline that's moved, but hasn't changed, is no longer laid out again.
+- **New letters held up the view** for up to 1.5 seconds. Their distance fields are now worked out on all the processor's cores, in an atlas that both views share.
+- **Labels cut short** were shaped again a letter at a time, and forgotten all at once. Both are kept while they're asked for (`RecentCache`).
+- **Both renderers made new buffers each frame.** They use a `BufferPool` now, and `RecordMesh` compares records as bytes and tells RealityKit of a new size only when it has outgrown the last.
+
+**What's left:**
+
+- **RealityKit asks for the system's GPU about three times a frame** (`MTLCreateSystemDefaultDevice`), and each time waits for the window server: 0.1 ms when that's idle, 6 to 18 ms when it's busy, as it is on this Mac with three displays. It's most of what keeps the City under 60 Hz here, and nothing public avoids it. It's worth reporting to Apple.
+- **With 400 pipelines in view, most of a frame is 8,800 short lines to the boundary,** each longer than the district it's drawn on. Leaving them out for districts that small would save more than half, but changes how the Flat view looks far out. The user chose to leave them as they are for now.
+- **The module table doesn't stall the view.** It holds the main thread for at most 8 ms at once. The stalls seen in step 7 were the letters, and `sample` itself, which stops an app for most of a second as it starts. Watch for stalls by timing `describe_view` instead.
+
+**The background** (`RealityStage/Background.swift`):
+
+- **The stars are in the sky, not under the city.** The ground fades into a haze toward the horizon, in the colour of the Flat view's background, and past it is a dome of stars, which come up from far off, pass overhead and go behind. So they show only when the view is low, from about 70°; otherwise they aren't drawn at all. The settings for the Flat view's starfield hold for these too.
+- **The grid is on the ground,** and lighter than it, as in the Flat view. Its dots keep their size on screen and thin out to every fifth as they come closer together, which each pixel works out for itself, so far ground has wider spaces than near.
+- **The haze is a layer over the ground,** not the ground growing clear: however clear a lit material is, RealityKit has the sun glare on it at the horizon, so it ended in a bright edge.
+- **The ground has a faint grain,** or its even, dark shades show as bands.
+
 ## Room for other visualisations
 
 Added 1 December 2026. More visualisations are planned besides the Continuum: one with messages as the focus, and another with their contents. Switching between them flips the view 180° about a vertical, horizontal or diagonal axis, like turning over a card. This section doesn't build those visualisations. It leaves seams, so that each one is a new type and a menu item when its time comes.

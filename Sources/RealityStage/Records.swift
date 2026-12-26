@@ -6,7 +6,7 @@ import simd
 
 // What the kernels read, laid out to match them.
 
-struct TileRecord: Equatable {
+struct TileRecord: Equatable, Record {
     var face: SIMD4<Float>
     var side: SIMD4<Float>
     var line: SIMD4<Float>
@@ -25,7 +25,10 @@ struct TileRecord: Equatable {
     var firstStorey: Float
     var storey: Float
     var storeyLine: Float
-    var padding = SIMD2<Float>()
+    // Spelt out, so every byte is set and records can be compared as bytes.
+    var padding0: Float = 0
+    var padding1: Float = 0
+    var padding2: Float = 0
     var storeyGlow: SIMD4<Float>
 
     init(_ tile: StageTile, theme: Theme) {
@@ -57,7 +60,7 @@ extension Theme.Tiles {
     func cornerRadius(of shape: TileShape) -> Float { shape == .rectangle ? cornerRadius : triangleCornerRadius }
 }
 
-struct PlateRecord: Equatable {
+struct PlateRecord: Equatable, Record {
     var fill: SIMD4<Float>
     var stroke: SIMD4<Float>
     var center: SIMD2<Float>
@@ -104,7 +107,7 @@ struct PlateRecord: Equatable {
 }
 
 /// One straight piece of a wire.
-struct WireRecord: Equatable {
+struct WireRecord: Equatable, Record {
     var color: SIMD4<Float>
     var a: SIMD2<Float>
     var b: SIMD2<Float>
@@ -117,29 +120,30 @@ struct WireRecord: Equatable {
     var dashInPixels: Int32 = 0
     var padding: Float = 0
 
-    /// A wire's pieces, over those of its casing if it has one, as the Metal stage draws it.
-    static func pieces(of wire: StageWire, theme: Theme) -> [WireRecord] {
+    /// Adds a wire's pieces, over those of its casing if it has one, as the Metal stage draws it.
+    static func add(_ wire: StageWire, theme: Theme, to records: inout [WireRecord]) {
         let look = theme.wires
         let usual = wire.width ?? look.width
         let width = wire.isHovered ? max(look.hoveredWidth, usual + 1.2) : usual
         let own = theme.onCityGround(line: wire.color)
         let color = wire.isHovered ? own.mixed(with: theme.colors.highlight, by: look.hoverLighten) : own
-        let pieces = (0..<max(wire.points.count - 1, 0)).map { index in
+        let casing = wire.casing.map { (width: width + $0.width * 2, color: theme.city.onGround($0.color, over: theme.canvas.background)) }
+        let count = max(wire.points.count - 1, 0)
+        func piece(_ index: Int) -> WireRecord {
             WireRecord(
                 color: color, a: SIMD2(wire.points[index]), b: SIMD2(wire.points[index + 1]),
                 heightA: Float(wire.height(at: wire.lengths[index])), heightB: Float(wire.height(at: wire.lengths[index + 1])),
                 width: width, along: Float(wire.lengths[index])
-            ).dashed(as: wire.kind, theme: theme)
+            )
         }
-        guard let casing = wire.casing else { return pieces }
-        let edges = pieces.indices.filter { wire.lengths[$0] >= casing.inset && wire.lengths[$0 + 1] <= wire.length - casing.inset }
-        return edges.map { index in
-            var edge = pieces[index]
-            edge.color = theme.city.onGround(casing.color, over: theme.canvas.background)
-            edge.width = width + casing.width * 2
-            edge.dashLength = 0
-            return edge
-        } + pieces
+        if let look = wire.casing, let casing {
+            for index in 0..<count where wire.lengths[index] >= look.inset && wire.lengths[index + 1] <= wire.length - look.inset {
+                var edge = piece(index)
+                (edge.color, edge.width) = (casing.color, casing.width)
+                records.append(edge)
+            }
+        }
+        for index in 0..<count { records.append(piece(index).dashed(as: wire.kind, theme: theme)) }
     }
 
     private func dashed(as kind: StageWire.Kind, theme: Theme) -> WireRecord {

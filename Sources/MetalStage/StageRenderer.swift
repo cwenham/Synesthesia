@@ -22,6 +22,7 @@ public final class StageRenderer {
     private let glyphs: MTLRenderPipelineState
     private let regions: MTLRenderPipelineState
     private let atlas: GlyphAtlas
+    private let buffers: BufferPool
 
     /// What the last frame drew, for tests and the frame counter.
     public private(set) var lastCounts = Counts()
@@ -36,11 +37,12 @@ public final class StageRenderer {
     }
 
     public init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(), pixelFormat: MTLPixelFormat = .bgra8Unorm) {
-        guard let device, let queue = device.makeCommandQueue(), let atlas = GlyphAtlas(device: device) else { return nil }
+        guard let device, let queue = device.makeCommandQueue(), let atlas = GlyphAtlas.shared(on: device) else { return nil }
         self.device = device
         self.pixelFormat = pixelFormat
         self.queue = queue
         self.atlas = atlas
+        buffers = BufferPool(device: device)
         do {
             let library = try device.makeLibrary(source: stageShaderSource, options: nil)
             func pipeline(_ vertex: String, _ fragment: String, blended: Bool = true) throws -> MTLRenderPipelineState {
@@ -101,18 +103,17 @@ public final class StageRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
 
         // The plates of hosts and pipelines, under everything else.
-        let regionData = snapshot.regions.map(RegionInstance.init)
-        counts.regions = regionData.count
-        if let regionBuffer = buffer(regionData) {
+        counts.regions = snapshot.regions.count
+        if let regionBuffer = buffers.buffer(of: snapshot.regions, until: commandBuffer, as: RegionInstance.init) {
             encoder.setRenderPipelineState(regions)
             bind(encoder, uniforms: &uniforms, buffer: regionBuffer)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: regionData.count)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: snapshot.regions.count)
         }
 
         var tileLook = TileLook(theme)
-        let tileData = snapshot.tiles.map { TileInstance($0, depth: theme.tiles.depth) }
-        counts.tiles = tileData.count
-        let tileBuffer = buffer(tileData)
+        let depth = theme.tiles.depth
+        counts.tiles = snapshot.tiles.count
+        let tileBuffer = buffers.buffer(of: snapshot.tiles, until: commandBuffer) { TileInstance($0, depth: depth) }
 
         // Shadows first, so wires pass over them.
         if let tileBuffer {
@@ -120,7 +121,7 @@ public final class StageRenderer {
             bind(encoder, uniforms: &uniforms, buffer: tileBuffer)
             encoder.setVertexBytes(&tileLook, length: MemoryLayout<TileLook>.stride, index: 3)
             encoder.setFragmentBytes(&tileLook, length: MemoryLayout<TileLook>.stride, index: 3)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: tileData.count)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: snapshot.tiles.count)
         }
 
         // Wires.
@@ -147,7 +148,7 @@ public final class StageRenderer {
             }
         }
         counts.segments = segments.count
-        if let segmentBuffer = buffer(segments) {
+        if let segmentBuffer = buffers.buffer(of: segments, until: commandBuffer) {
             var dashes = SIMD4(theme.wires.dashLength, theme.wires.dashDuty, theme.flows.dashLength, theme.flows.dashDuty)
             encoder.setRenderPipelineState(wires)
             bind(encoder, uniforms: &uniforms, buffer: segmentBuffer)
@@ -156,8 +157,8 @@ public final class StageRenderer {
         }
 
         // Particles under the tiles, then the tiles, then particles over them, then text.
-        counts.streamed += drawStreams(snapshot.streams, encoder: encoder, uniforms: &uniforms)
-        counts.particles += drawParticles(snapshot.particles, encoder: encoder, uniforms: &uniforms)
+        counts.streamed += drawStreams(snapshot.streams, encoder: encoder, until: commandBuffer, uniforms: &uniforms)
+        counts.particles += drawParticles(snapshot.particles, encoder: encoder, until: commandBuffer, uniforms: &uniforms)
         if let tileBuffer {
             var backgroundColor = snapshot.background
             encoder.setRenderPipelineState(tiles)
@@ -165,24 +166,25 @@ public final class StageRenderer {
             encoder.setFragmentBytes(&backgroundColor, length: MemoryLayout<StageColor>.stride, index: 2)
             encoder.setVertexBytes(&tileLook, length: MemoryLayout<TileLook>.stride, index: 3)
             encoder.setFragmentBytes(&tileLook, length: MemoryLayout<TileLook>.stride, index: 3)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: tileData.count)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: snapshot.tiles.count)
         }
-        counts.streamed += drawStreams(snapshot.overStreams, encoder: encoder, uniforms: &uniforms)
-        counts.particles += drawParticles(snapshot.overParticles, encoder: encoder, uniforms: &uniforms)
-        if let plateBuffer = buffer(snapshot.labelPlates.map(RegionInstance.init)) {
+        counts.streamed += drawStreams(snapshot.overStreams, encoder: encoder, until: commandBuffer, uniforms: &uniforms)
+        counts.particles += drawParticles(snapshot.overParticles, encoder: encoder, until: commandBuffer, uniforms: &uniforms)
+        if let plateBuffer = buffers.buffer(of: snapshot.labelPlates, until: commandBuffer, as: RegionInstance.init) {
             encoder.setRenderPipelineState(regions)
             bind(encoder, uniforms: &uniforms, buffer: plateBuffer)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: snapshot.labelPlates.count)
             counts.regions += snapshot.labelPlates.count
         }
-        counts.glyphs = drawTexts(snapshot.texts, camera: snapshot.camera, pixelScale: pixelScale, encoder: encoder, uniforms: &uniforms)
+        counts.glyphs = drawTexts(snapshot.texts, camera: snapshot.camera, pixelScale: pixelScale, encoder: encoder, until: commandBuffer, uniforms: &uniforms)
         encoder.endEncoding()
         lastCounts = counts
     }
 
-    private func drawStreams(_ list: [ParticleStream], encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
+    private func drawStreams(_ list: [ParticleStream], encoder: MTLRenderCommandEncoder, until commands: MTLCommandBuffer, uniforms: inout Uniforms) -> Int {
         let batch = StreamBatch(list)
-        guard batch.count > 0, let streamBuffer = buffer(batch.streams), let pointBuffer = buffer(batch.points) else { return 0 }
+        guard batch.count > 0, let streamBuffer = buffers.buffer(of: batch.streams, until: commands),
+              let pointBuffer = buffers.buffer(of: batch.points, until: commands) else { return 0 }
         uniforms.count = Int32(batch.streams.count)
         encoder.setRenderPipelineState(streams)
         bind(encoder, uniforms: &uniforms, buffer: streamBuffer)
@@ -192,17 +194,17 @@ public final class StageRenderer {
         return batch.count
     }
 
-    private func drawParticles(_ list: [StageParticle], encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
-        guard let particleBuffer = buffer(list.map(ParticleInstance.init)) else { return 0 }
+    private func drawParticles(_ list: [StageParticle], encoder: MTLRenderCommandEncoder, until commands: MTLCommandBuffer, uniforms: inout Uniforms) -> Int {
+        guard let particleBuffer = buffers.buffer(of: list, until: commands, as: ParticleInstance.init) else { return 0 }
         encoder.setRenderPipelineState(singles)
         bind(encoder, uniforms: &uniforms, buffer: particleBuffer)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: list.count)
         return list.count
     }
 
-    private func drawTexts(_ texts: [StageText], camera: Camera, pixelScale: CGFloat, encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
+    private func drawTexts(_ texts: [StageText], camera: Camera, pixelScale: CGFloat, encoder: MTLRenderCommandEncoder, until commands: MTLCommandBuffer, uniforms: inout Uniforms) -> Int {
         let data = atlas.glyphs(of: texts, pixelsPerUnit: camera.scale * pixelScale)
-        guard let glyphBuffer = buffer(data) else { return 0 }
+        guard let glyphBuffer = buffers.buffer(of: data, until: commands) else { return 0 }
         encoder.setRenderPipelineState(glyphs)
         bind(encoder, uniforms: &uniforms, buffer: glyphBuffer)
         encoder.setFragmentTexture(atlas.texture, index: 0)
@@ -215,11 +217,6 @@ public final class StageRenderer {
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.setVertexBuffer(buffer, offset: 0, index: 1)
         encoder.setFragmentBuffer(buffer, offset: 0, index: 1)
-    }
-
-    private func buffer<T>(_ items: [T]) -> MTLBuffer? {
-        guard !items.isEmpty else { return nil }
-        return items.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
     }
 
     private func point(_ p: CGPoint) -> SIMD2<Float> { SIMD2(Float(p.x), Float(p.y)) }

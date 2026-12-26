@@ -277,7 +277,17 @@ public struct VisibleGround: Sendable, Equatable {
 extension CGRect {
     /// The smallest box round `points`, null if there are none.
     init(around points: some Sequence<CGPoint>) {
-        self = points.reduce(.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        var points = points.makeIterator()
+        guard let first = points.next() else {
+            self = .null
+            return
+        }
+        var (low, high) = (first, first)
+        while let next = points.next() {
+            low = CGPoint(x: Swift.min(low.x, next.x), y: Swift.min(low.y, next.y))
+            high = CGPoint(x: Swift.max(high.x, next.x), y: Swift.max(high.y, next.y))
+        }
+        self.init(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
     }
 
     /// Clockwise as seen, from the top left.

@@ -67,11 +67,12 @@ public final class CityRenderer {
         commands.commit()
     }
 
-    /// Draws `snapshot` into `texture`. What's in `commands` after this waits for it on the GPU.
-    private func draw(_ snapshot: StageSnapshot, into texture: MTLTexture, size: CGSize, pixelScale: CGFloat, before commands: MTLCommandBuffer) throws {
+    /// Draws `snapshot` into `texture`, only when it ``isReady``. What's in `commands` after this waits for it on the GPU.
+    package func draw(_ snapshot: StageSnapshot, into texture: MTLTexture, size: CGSize, pixelScale: CGFloat, before commands: MTLCommandBuffer) throws {
         precondition(isEncoded, "the scene's still being read")
         try stage.show(snapshot, size: size, pixelScale: pixelScale)
-        let background = snapshot.theme.city.ground.color
+        // The sky, where the ground has faded into it.
+        let background = snapshot.background
         renderer.cameraSettings.colorBackground = .color(CGColor(srgbRed: CGFloat(background.x), green: CGFloat(background.y), blue: CGFloat(background.z), alpha: 1))
         try renderer.updateAndRender(
             deltaTime: 1.0 / 60, cameraOutput: RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture)),

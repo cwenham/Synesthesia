@@ -40,7 +40,9 @@ public final class RealityStage {
     /// What's on the stage, in its own units with x right and z down the page. Moved so the middle of the view is at the
     /// origin, where 32-bit numbers are finest, and sized so the camera is always as far from it.
     private let world = Entity()
-    private let ground: ModelEntity
+    private let ground: RecordMesh<[GroundRecord]>
+    private let haze: RecordMesh<[GroundRecord]>
+    private let stars: RecordMesh<Sky>
     private let sun = DirectionalLight()
     private let queue: MTLCommandQueue
     private let kernels: Kernels
@@ -55,6 +57,7 @@ public final class RealityStage {
     private let signs: RecordMesh<[PlateRecord]>
     private let glyphs: RecordMesh<[GlyphInstance]>
     private let atlas: AtlasCopy
+    private let pool: BufferPool
     /// Labels' colours as they're drawn, by what the stage has.
     private var labelColors: [StageColor: StageColor] = [:]
     private var theme: Theme?
@@ -68,28 +71,33 @@ public final class RealityStage {
         self.queue = queue
         kernels = try await Kernels(device: device)
         atlas = try AtlasCopy(device: device)
+        pool = BufferPool(device: device)
         materials = try await Materials(device: device, atlas: atlas.resource)
-        plates = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .zoom)
-        wires = RecordMesh(kernel: kernels.wires, pattern: .quad, material: materials.wire, dependsOn: .zoom)
+        plates = RecordMesh(kernel: kernels.plates, pattern: .quad, pool: pool, material: materials.plate, dependsOn: .zoom)
+        wires = RecordMesh(kernel: kernels.wires, pattern: .quad, pool: pool, material: materials.wire, dependsOn: .zoom)
         // Their number is always changing, so there's room from the start.
-        particles = RecordMesh(kernel: kernels.particles, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
-        streams = RecordMesh(kernel: kernels.streams, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
-        signs = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .camera, leastRoom: 128)
-        glyphs = RecordMesh(kernel: kernels.glyphs, pattern: .quad, material: materials.glyph, dependsOn: .camera, leastRoom: 2048)
-        // Far enough to pass for the horizon.
-        ground = ModelEntity(mesh: .generatePlane(width: 400, depth: 400), materials: [materials.ground])
+        particles = RecordMesh(kernel: kernels.particles, pattern: .quad, pool: pool, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
+        streams = RecordMesh(kernel: kernels.streams, pattern: .quad, pool: pool, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
+        signs = RecordMesh(kernel: kernels.plates, pattern: .quad, pool: pool, material: materials.plate, dependsOn: .camera, leastRoom: 128)
+        glyphs = RecordMesh(kernel: kernels.glyphs, pattern: .quad, pool: pool, material: materials.glyph, dependsOn: .camera, leastRoom: 2048)
+        ground = RecordMesh(kernel: kernels.ground, pattern: .quad, pool: pool, material: materials.ground, dependsOn: .camera, leastRoom: 1)
+        haze = RecordMesh(kernel: kernels.ground, pattern: .quad, pool: pool, material: materials.haze, dependsOn: .camera, leastRoom: 1)
+        stars = RecordMesh(kernel: kernels.stars, pattern: .quad, pool: pool, material: materials.star, dependsOn: .camera)
         camera.camera.fieldOfViewOrientation = .vertical
+        ground.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: -3))
+        haze.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: -2))
+        stars.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: -1))
         plates.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 0))
         wires.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 1))
         streams.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 3))
         particles.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 4))
         signs.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 5))
         glyphs.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 6))
-        world.children.append(contentsOf: [plates.entity, wires.entity, streams.entity, particles.entity, signs.entity, glyphs.entity])
-        root.children.append(contentsOf: [world, ground, sun, camera])
+        world.children.append(contentsOf: [ground.entity, haze.entity, stars.entity, plates.entity, wires.entity, streams.entity, particles.entity, signs.entity, glyphs.entity])
+        root.children.append(contentsOf: [world, sun, camera])
     }
 
-    /// The order what lies flat on the ground is drawn in, since it's too close together to go by its distance, then the
+    /// The order the ground, the haze and the stars over it and what lies flat on it are drawn in, since it's too close together to go by its distance, then the
     /// particles, which go along it, and labels over them all. Tiles in front of any of them hide them.
     private let onTheGround = ModelSortGroup(depthPass: nil)
 
@@ -100,27 +108,51 @@ public final class RealityStage {
         let turn = look(through: snapshot.camera, size: size)
         guard let commands = queue.makeCommandBuffer() else { throw RealityStageError.noGPU }
         let placement = Placement(snapshot.camera, turn: turn, size: size, pixelScale: pixelScale), unitsPerPoint = placement.unitsPerPoint
+        let theme = snapshot.theme
 
-        let kinds = Dictionary(grouping: snapshot.tiles) { TileKind(shape: $0.shape, width: $0.frame.width, height: $0.frame.height, isGhost: $0.isGhost) }
-        for kind in Set(kinds.keys).union(tiles.keys) {
-            let records = (kinds[kind] ?? []).map { TileRecord($0, theme: snapshot.theme) }
-            note(try mesh(for: kind, theme: snapshot.theme).show(records, placement: placement, bounds: BoundingBox(records), using: commands))
+        let land = GroundRecord(snapshot.camera, theme: theme, pixelScale: pixelScale), around = snapshot.camera.center, away = placement.eye.w
+        // From above it's all near, so there's no haze, and no sky to have stars in.
+        let seesFar = snapshot.camera.sees(past: theme.city.ground.fadeFrom, in: size)
+        note(try ground.show(placement: placement, using: commands, bounds: { _ in BoundingBox(around: around, reach: away * 8, height: unitsPerPoint) }) { $0.append(land) })
+        note(try haze.show(placement: placement, using: commands, bounds: { _ in BoundingBox(around: around, reach: away * 8, height: unitsPerPoint) }) { records in
+            if seesFar { records.append(land) }
+        })
+        note(try stars.show(placement: placement, using: commands, bounds: { _ in BoundingBox(around: around, reach: away * 50, height: away * 50) }) { sky in
+            if seesFar { sky.show(snapshot) }
+        })
+        var kinds: [TileKind: [Int]] = [:]
+        for (index, tile) in snapshot.tiles.enumerated() {
+            kinds[TileKind(shape: tile.shape, width: tile.frame.width, height: tile.frame.height, isGhost: tile.isGhost), default: []].append(index)
         }
-        let plateRecords = snapshot.regions.filter { $0.anchor == nil }.map { PlateRecord($0, theme: snapshot.theme) }
-            + snapshot.tiles.compactMap { PlateRecord(glowOf: $0, theme: snapshot.theme) }
-        note(try plates.show(plateRecords, placement: placement, bounds: BoundingBox(plateRecords, unitsPerPoint: unitsPerPoint), using: commands))
-        let wireRecords = (snapshot.wires + snapshot.arrows).flatMap { WireRecord.pieces(of: $0, theme: snapshot.theme) }
-        note(try wires.show(wireRecords, placement: placement, bounds: BoundingBox(wireRecords, unitsPerPoint: unitsPerPoint), using: commands))
+        for kind in Set(kinds.keys).union(tiles.keys) {
+            note(try mesh(for: kind, theme: theme).show(placement: placement, using: commands, bounds: { BoundingBox($0) }) { records in
+                for index in kinds[kind] ?? [] { records.append(TileRecord(snapshot.tiles[index], theme: theme)) }
+            })
+        }
+        note(try plates.show(placement: placement, using: commands, bounds: { BoundingBox($0, unitsPerPoint: unitsPerPoint) }) { records in
+            for region in snapshot.regions where region.anchor == nil { records.append(PlateRecord(region, theme: theme)) }
+            for tile in snapshot.tiles { if let glow = PlateRecord(glowOf: tile, theme: theme) { records.append(glow) } }
+        })
+        note(try wires.show(placement: placement, using: commands, bounds: { BoundingBox($0, unitsPerPoint: unitsPerPoint) }) { records in
+            for wire in snapshot.wires { WireRecord.add(wire, theme: theme, to: &records) }
+            for arrow in snapshot.arrows { WireRecord.add(arrow, theme: theme, to: &records) }
+        })
         // Under the tiles or over them, their places say which.
-        let batch = StreamBatch(snapshot.streams + snapshot.overStreams)
-        note(try streams.show(batch, placement: placement, bounds: BoundingBox(batch, unitsPerPoint: unitsPerPoint), using: commands))
-        let singles = (snapshot.particles + snapshot.overParticles).map(ParticleInstance.init)
-        note(try particles.show(singles, placement: placement, bounds: BoundingBox(singles, unitsPerPoint: unitsPerPoint), using: commands))
-        let signRecords = (snapshot.regions.filter { $0.anchor != nil } + snapshot.labelPlates).map { PlateRecord($0, theme: snapshot.theme) }
-        note(try signs.show(signRecords, placement: placement, bounds: BoundingBox(signRecords, unitsPerPoint: unitsPerPoint), using: commands))
-        let glyphRecords = atlas.glyphs(of: snapshot.texts.map { readable($0, theme: snapshot.theme) })
+        note(try streams.show(placement: placement, using: commands, bounds: { BoundingBox($0, unitsPerPoint: unitsPerPoint) }) { batch in
+            batch.add(snapshot.streams)
+            batch.add(snapshot.overStreams)
+        })
+        note(try particles.show(placement: placement, using: commands, bounds: { BoundingBox($0, unitsPerPoint: unitsPerPoint) }) { records in
+            for list in [snapshot.particles, snapshot.overParticles] { for index in list.indices { records.append(ParticleInstance(list[index])) } }
+        })
+        note(try signs.show(placement: placement, using: commands, bounds: { BoundingBox($0, unitsPerPoint: unitsPerPoint) }) { records in
+            for region in snapshot.regions where region.anchor != nil { records.append(PlateRecord(region, theme: theme)) }
+            for plate in snapshot.labelPlates { records.append(PlateRecord(plate, theme: theme)) }
+        })
+        note(try glyphs.show(placement: placement, using: commands, bounds: { BoundingBox($0) }) { records in
+            records += atlas.glyphs(of: snapshot.texts.map { readable($0, theme: theme) })
+        })
         try atlas.update(using: commands)
-        note(try glyphs.show(glyphRecords, placement: placement, bounds: BoundingBox(glyphRecords), using: commands))
         commands.commit()
     }
 
@@ -146,7 +178,7 @@ public final class RealityStage {
         if let known = tiles[kind] { return known }
         let prism = Prism(kind.shape, size: CGSize(width: kind.width, height: kind.height), cornerRadius: theme.tiles.cornerRadius(of: kind.shape))
         let made = RecordMesh<[TileRecord]>(
-            kernel: kernels.tiles, pattern: try kernels.pattern(for: prism), material: kind.isGhost ? materials.ghost : materials.tile,
+            kernel: kernels.tiles, pattern: try kernels.pattern(for: prism), pool: pool, material: kind.isGhost ? materials.ghost : materials.tile,
             dependsOn: kind.isGhost ? .zoom : .none
         )
         if kind.isGhost { made.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 2)) }
@@ -161,7 +193,7 @@ public final class RealityStage {
         materials.adopt(theme)
         for mesh in tiles.values { mesh.entity.removeFromParent() }
         tiles = [:]
-        ground.model?.materials = [materials.ground]
+        (ground.material, haze.material) = (materials.ground, materials.haze)
         labelColors = [:]
         (plates.material, signs.material, glyphs.material) = (materials.plate, materials.plate, materials.glyph)
         (particles.material, streams.material) = (materials.particle, materials.particle)

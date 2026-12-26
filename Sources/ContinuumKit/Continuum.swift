@@ -11,6 +11,9 @@ import Transport
 @MainActor @Observable
 public final class Continuum {
     public private(set) var hosts: [MeepHost] = []
+    /// What's worked out of its flows before counting anything, while nothing it's from changes.
+    @ObservationIgnored var plannedFlows: FlowPlan?
+    @ObservationIgnored let flowPlanWatch = ChangeWatch()
 
     public init() {}
 
@@ -248,12 +251,13 @@ public final class MeepPipeline: Identifiable {
     /// The latest counts for its links, kept for links its graph hasn't got yet: the counts can arrive first.
     @ObservationIgnored private var linkCounts: (counts: [String: LinkDetail], time: Double)?
 
-    public nonisolated var id: String { "\(host)/\(name)" }
+    public nonisolated let id: String
     public var address: MeepAddress { MeepAddress(host: host, pipeline: name) }
 
     init(host: String, name: String) {
         self.host = host
         self.name = name
+        id = "\(host)/\(name)"
     }
 
     public func module(_ key: String) -> MeepModule? {
@@ -566,7 +570,10 @@ public final class MeepModule: Identifiable {
     /// `*`'s rate doesn't jump; then the counts that changed, in `order`, null keeping a count as it was; then reads
     /// every place at `time`. With nil, reads them all again as unchanged.
     func apply(places values: [String: [Int64?]?]?, kind: PlaceKind, order: [String], folded: [String], at time: Double) {
-        placeKind = kind
+        if placeKind != kind { placeKind = kind }
+        // Changed here and put back once, not told to whoever's watching for each place, nor copied for each.
+        var places = self.places
+        self.places = [:]
         for place in folded {
             guard let counts = places.removeValue(forKey: place) else { continue }
             let star = place.hasPrefix("meep://") ? "meep://*" : "*"
@@ -577,17 +584,12 @@ public final class MeepModule: Identifiable {
                 places.removeValue(forKey: place)
                 continue
             }
-            var changed: [String: Int64?] = [:]
-            for (index, value) in counts.enumerated() where index < order.count {
-                if let value { changed[order[index]] = value }
-            }
-            places[place, default: CountSet()].read(changed, at: time)
+            places[place, default: CountSet()].read(counts, named: order, at: time)
         }
-        for place in places.keys where values?[place] == nil {
-            places[place]?.read(at: time)
-        }
+        for index in places.values.indices where values?[places.keys[index]] == nil { places.values[index].read(at: time) }
+        self.places = places
         placesRead = time
-        placesFollowed = true
+        if !placesFollowed { placesFollowed = true }
     }
 
     /// Forgets its places, as when the host says it has none.
@@ -600,10 +602,7 @@ public final class MeepModule: Identifiable {
     func apply(traffic values: [Int64?]?, at time: Double) {
         var set = traffic ?? CountSet()
         if let values {
-            var changed: [String: Int64?] = [:]
-            if values.count > 0, let received = values[0] { changed["received"] = received }
-            if values.count > 1, let sent = values[1] { changed["sent"] = sent }
-            set.read(changed, at: time)
+            set.read(values, named: ["received", "sent"], at: time)
         } else {
             set.read(at: time)
         }
