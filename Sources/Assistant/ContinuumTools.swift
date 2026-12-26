@@ -25,7 +25,7 @@ public protocol Viewer: AnyObject {
     /// Opens the window if it's closed, without taking the person's focus.
     func reveal()
     /// The canvas as it's drawn now, if a pipeline is showing.
-    func canvasImage() -> CGImage?
+    func canvasImage() async -> CGImage?
     /// A pipeline's text, if it's open beside the canvas or has changes that aren't saved.
     func document(for pipeline: MeepPipeline) -> MeeplangDocument?
     /// Whether the text shows beside the canvas.
@@ -426,7 +426,7 @@ public enum ContinuumTools {
             description: "An image of the canvas as it's drawn now. describe_view is cheaper and gives exact numbers; use this to see how things look.",
             inputSchema: ["type": "object", "properties": [:]]
         ) { _ in
-            guard let image = viewer.canvasImage(), let png = png(image) else {
+            guard let image = await viewer.canvasImage(), let png = png(image) else {
                 throw ToolError("The canvas isn't showing. Use show with an address to open the window.")
             }
             return ToolResult([.png(png), .text("The canvas at \(image.width)×\(image.height) pixels.")])

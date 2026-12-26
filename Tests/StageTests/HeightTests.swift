@@ -192,11 +192,13 @@ struct TiltedContinuumTests {
 
         func stop() { sessions.forEach { $0.stop() } }
 
-        /// Draws frames for `seconds` of the stage's clock.
+        /// Draws frames for `seconds` of the stage's clock. What eases goes by the clock, so they can be far apart, which
+        /// keeps the main actor free for other tests.
         @discardableResult func run(_ seconds: Double) -> StageSnapshot {
             var snapshot = StageSnapshot()
-            for _ in 0..<max(Int(seconds * 60), 1) {
-                time += 1.0 / 60
+            let frames = max((seconds * 15).rounded(.up), 1)
+            for _ in 0..<Int(frames) {
+                time += seconds / frames
                 snapshot = canvas.frame(at: time, viewSize: size)
             }
             return snapshot
@@ -282,8 +284,7 @@ struct TiltedContinuumTests {
         defer { fixture.stop() }
         let canvas = fixture.canvas, busy = MeepAddress(host: "sim", pipeline: "busy")
         canvas.show(busy, animated: false)
-        canvas.camera.pitch = 0.9
-        canvas.camera.heading = heading
+        canvas.take(ViewAttitude(tilt: .held(0.9), heading: heading), animated: false)
         canvas.fit()
         let snapshot = fixture.run(1.5), sight = Sight(snapshot.camera, in: size)
         for tile in snapshot.tiles {
@@ -297,6 +298,52 @@ struct TiltedContinuumTests {
         }
     }
 
+    /// From above, a tall tile away from the middle is seen leaning outward, and the pointer finds it where it's seen.
+    @Test func fromAboveThePointerFindsATallTilesRoof() async throws {
+        let fixture = try await Fixture([("sim", [queueing("busy", queue: 4000)])], size: size)
+        defer { fixture.stop() }
+        let canvas = fixture.canvas, busy = MeepAddress(host: "sim", pipeline: "busy")
+        canvas.show(busy, animated: false)
+        canvas.take(ViewAttitude(tilt: .fromAbove), animated: false)
+        try await fixture.wait { $0.run(1.0 / 60).tiles.contains { $0.height > 20 } }
+        canvas.pan(by: CGVector(dx: 380, dy: 0))
+        let tall = try #require(fixture.run(3).tiles.max { $0.height < $1.height })
+        let camera = fixture.run(0.5).camera, roof = CGPoint(x: tall.frame.maxX - 2, y: tall.frame.midY)
+        let seen = camera.viewPoint(roof, height: tall.height, in: size), under = camera.viewPoint(roof, in: size)
+        #expect(tall.height > 20 && seen.x > under.x + 4, "leaning by \(seen.x - under.x)")
+        #expect(canvas.hit(at: seen) == .inside(busy, .tile(tall.id)))
+    }
+
+    /// Tilted, rows are seen closer together than labels are tall, so a label gives up what it is, then what it's doing now,
+    /// before it would run into the tile in front or its name. From above there's room for everything.
+    @Test(arguments: [0, 0.9, 1.2])
+    func aLabelsLinesKeepOffTheTilesInFront(pitch: Double) async throws {
+        let outlets = (0..<4).map { PipelineSpec.ModuleSpec("WriteLine", .outlet, name: "Out\($0)", from: [0], queue: 300) }
+        let spec = PipelineSpec(name: "busy", modules: [.init("Interval", .source, name: "Ticks", rate: 500)] + outlets)
+        let fixture = try await Fixture([("sim", [spec])], size: size)
+        defer { fixture.stop() }
+        let canvas = fixture.canvas
+        canvas.show(MeepAddress(host: "sim", pipeline: "busy"), animated: false)
+        canvas.take(ViewAttitude(tilt: .held(pitch), heading: 0), animated: false)
+        canvas.fit()
+        let snapshot = fixture.run(3), sight = Sight(snapshot.camera, in: size), labels = snapshot.theme.labels
+        let lines = snapshot.texts.filter { text in snapshot.tiles.contains { $0.id == text.tile } }
+        let names = lines.filter { $0.font == labels.titleFont }, rates = lines.filter { $0.font == labels.rateFont }
+        #expect(names.count == snapshot.tiles.count, "every name's there")
+        if pitch == 0 {
+            #expect(rates.count == snapshot.tiles.count)
+        } else {
+            #expect(!rates.isEmpty)
+            for rate in rates {
+                let size = rate.font.size, width = TextShaper.shared.width(of: rate.string, font: rate.font)
+                let seen = sight.area(ofLabel: CGRect(x: rate.origin.x, y: rate.origin.y - size * 0.7, width: width, height: size * 0.7), of: rate.anchor)
+                for tile in snapshot.tiles where tile.id != rate.tile {
+                    #expect(sight.area(of: tile)?.intersects(seen) != true, "\(rate.string) of \(rate.tile ?? "") runs into \(tile.id)")
+                }
+            }
+        }
+    }
+
     /// A pipeline's name stands on its plate when it's tilted, clear of the plate's far edge and of its tiles.
     @Test(arguments: [(0.6, 0), (0.9, 0), (0.9, 1.57), (0.9, 3.14)])
     func aPipelinesNameStandsClearOfItsPlatesEdge(pitch: Double, heading: Double) async throws {
@@ -304,8 +351,7 @@ struct TiltedContinuumTests {
         defer { fixture.stop() }
         let canvas = fixture.canvas, busy = MeepAddress(host: "sim", pipeline: "busy")
         canvas.show(busy, animated: false)
-        canvas.camera.pitch = pitch
-        canvas.camera.heading = heading
+        canvas.take(ViewAttitude(tilt: .held(pitch), heading: heading), animated: false)
         canvas.fit()
         let snapshot = fixture.run(1.5), camera = snapshot.camera
         let name = try #require(snapshot.texts.first { $0.string == "busy" }), frame = try #require(canvas.frame(of: busy))
@@ -349,8 +395,7 @@ struct TiltedContinuumTests {
         canvas.show(busy, animated: false)
         let slow = try #require(fixture.continuum.pipeline(at: busy)?.modules.first { $0.label == "Slow" || $0.name == "Slow" })
         try await fixture.wait { _ in slow.counts.queued > 200 }
-        canvas.camera.pitch = 1
-        canvas.camera.heading = 0.2
+        canvas.take(ViewAttitude(tilt: .held(1), heading: 0.2), animated: false)
         canvas.fit()
         let snapshot = fixture.run(1.5), camera = snapshot.camera
         let tile = try #require(snapshot.tiles.first { $0.id == slow.key })
@@ -371,7 +416,7 @@ struct TiltedContinuumTests {
         let box = try #require(canvas.focusedStage?.viewFrame(of: slow.key))
         #expect(box.contains(edge) && box.contains(camera.viewPoint(middle, in: size)))
         // The sky has nothing in it.
-        canvas.camera.pitch = Camera.maximumPitch
+        canvas.take(ViewAttitude(tilt: .held(Camera.maximumPitch)), animated: false)
         fixture.run(1.0 / 60)
         #expect(canvas.hit(at: CGPoint(x: 600, y: 0)) == nil)
     }
@@ -388,7 +433,8 @@ struct TiltedContinuumTests {
         let frames = fixture.continuum.hosts.compactMap { canvas.frame(of: $0.address) }
         let nearest = try #require(frames.max { $0.maxY < $1.maxY })
         canvas.pan(by: .zero)
-        canvas.camera = Camera(center: CGPoint(x: nearest.midX, y: nearest.midY), scale: 0.2, pitch: 1.2)
+        canvas.take(ViewAttitude(tilt: .held(1.2)), animated: false)
+        canvas.camera = canvas.camera.moved(to: CGPoint(x: nearest.midX, y: nearest.midY), scale: 0.2)
         let snapshot = fixture.run(1.0 / 60)
         let camera = snapshot.camera, sight = canvas.sight
         var shown: [SubscriptionPlanner.Detail: [CGFloat]] = [:]
@@ -430,7 +476,7 @@ struct TiltedContinuumTests {
         try await fixture.wait { $0.canvas.flowMap.flows.contains { $0.observed && $0.crossesHosts && $0.rate > 1 } }
         // Once the hosts have moved to where the flows pull them, and the view with them.
         fixture.run(1.5)
-        canvas.camera.pitch = 1
+        canvas.take(ViewAttitude(tilt: .held(1)), animated: false)
         canvas.show(nil)
         let snapshot = fixture.run(2.5)
         let wire = try #require(snapshot.wires.first { $0.kind == .flow && $0.id.hasPrefix("flow:meep://feeder/feed") })
@@ -452,7 +498,7 @@ struct TiltedContinuumTests {
         let canvas = fixture.canvas
         fixture.run(0.1)
         canvas.showBoundary(animated: false)
-        canvas.camera.pitch = 0.9
+        canvas.take(ViewAttitude(tilt: .held(0.9)), animated: false)
         let snapshot = fixture.run(1.0 / 60)
         #expect(canvas.drawsNodes)
         let nodes = snapshot.regions.filter { $0.id.hasPrefix("node:") }

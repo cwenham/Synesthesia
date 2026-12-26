@@ -461,14 +461,15 @@ enum EditWords {
 
 /// Why the last gesture couldn't be done, or what to do instead, over the top of the canvas.
 struct CanvasNotice: View {
-    let notice: PipelineEditor.Notice
+    let text: String
+    let isProblem: Bool
     let dismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(notice.isProblem ? .orange : .secondary)
-            Text(notice.text).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "info.circle")
+                .foregroundStyle(isProblem ? .orange : .secondary)
+            Text(text).fixedSize(horizontal: false, vertical: true)
             Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary)
         }
         .font(.callout)

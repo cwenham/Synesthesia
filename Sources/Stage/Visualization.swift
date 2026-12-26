@@ -55,6 +55,10 @@ public protocol Visualization: AnyObject {
     /// Everything to draw at `time`, in seconds on a steady clock, in a view of `size` points.
     func frame(at time: Double, viewSize size: CGSize) -> StageSnapshot
     var currentCamera: Camera { get }
+    /// How it's tilted and turned, or is on its way to be.
+    var attitude: ViewAttitude { get }
+    /// Tilts and turns the view about its middle, eased if it's `animated`.
+    func take(_ attitude: ViewAttitude, animated: Bool)
     /// The size of the view it was last drawn in, in points.
     var currentViewSize: CGSize { get }
 
@@ -67,6 +71,8 @@ public protocol Visualization: AnyObject {
     /// The view's content is dragged by `offset`, with the pointer now at `point`, or the middle of the view for nil.
     func pan(by offset: CGVector, to point: CGPoint?)
     func zoom(by factor: CGFloat, at point: CGPoint)
+    /// Turns the view about `point`, clockwise as on a compass, in radians.
+    func turn(by angle: CGFloat, at point: CGPoint)
     /// Zooms a step around the middle, eased.
     func step(zoomingIn: Bool)
     /// Shows the whole of what it's about, eased.

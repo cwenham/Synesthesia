@@ -1,39 +1,61 @@
 import AppKit
 import CodeEditing
-import MetalKit
 import MetalStage
+import RealityStage
 import Stage
 import SwiftUI
 import SynesthesiaUI
 
-/// The Mac's canvas surface: a Metal view that draws a visualisation every frame and turns the pointer, trackpad and
-/// mouse into its gestures, and those of the pipeline under the pointer when it draws tiles that can be edited.
+/// The Mac's canvas surface: a view that draws what a window's ``VisualizationHost`` shows, in the style it says, and turns
+/// the pointer, trackpad and mouse into the visualisation's gestures, and those of the pipeline under the pointer when it
+/// draws tiles that can be edited.
 struct MacCanvas: NSViewRepresentable {
-    let visualization: any Visualization
+    let host: VisualizationHost
 
     /// One renderer for the app, so the glyph atlas is shared by every canvas.
     @MainActor static let renderer = StageRenderer()
+    /// The City view's, once it has first been asked for: it takes a second or so to make, and a pipeline that's only read
+    /// in the Flat view needn't wait for it.
+    @MainActor static private(set) var city: CityRenderer?
+    @MainActor private static var making: Task<CityRenderer, Error>?
+
+    /// Makes the City view's renderer, or gives the one that's made.
+    @MainActor static func makeCity() async throws -> CityRenderer {
+        if let city { return city }
+        let task = making ?? Task { try await CityRenderer(device: renderer?.device) }
+        making = task
+        do {
+            let made = try await task.value
+            city = made
+            return made
+        } catch {
+            making = nil
+            throw error
+        }
+    }
 
     static var provider: CanvasSurfaceProvider {
-        CanvasSurfaceProvider { visualization in
+        CanvasSurfaceProvider { host in
             if renderer == nil {
                 return AnyView(ContentUnavailableView("Metal isn't available", systemImage: "exclamationmark.triangle",
                                                       description: Text("The canvas needs a Metal GPU.")))
             }
-            return AnyView(MacCanvas(visualization: visualization))
+            return AnyView(MacCanvas(host: host))
         }
     }
 
-    func makeNSView(context: Context) -> CanvasMTKView {
-        CanvasMTKView(visualization: visualization, renderer: Self.renderer!)
+    func makeNSView(context: Context) -> CanvasView {
+        CanvasView(host: host, renderer: Self.renderer!)
     }
 
-    func updateNSView(_ view: CanvasMTKView, context: Context) {}
+    func updateNSView(_ view: CanvasView, context: Context) {}
 }
 
-final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
-    private let canvas: any Visualization
-    private let renderer: StageRenderer
+/// Takes the pointer and keys for whichever style the canvas is drawn in. What draws it is in the ``CanvasFaces`` beneath.
+final class CanvasView: NSView, NSMenuItemValidation {
+    private let host: VisualizationHost
+    private let faces: CanvasFaces
+    private var canvas: any Visualization { host.showing }
     private var dragged = false
     /// The tile pressed on, which a drag moves.
     private var pressedTile: PressedTile?
@@ -44,20 +66,14 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
     /// Where the mouse went down, to tell a drag from a click.
     private var pressedAt: CGPoint = .zero
 
-    init(visualization: any Visualization, renderer: StageRenderer) {
-        canvas = visualization
-        self.renderer = renderer
-        super.init(frame: .zero, device: renderer.device)
-        colorPixelFormat = renderer.pixelFormat
-        framebufferOnly = true
-        preferredFramesPerSecond = 120
-        let background = Theme.current.canvas.background
-        clearColor = MTLClearColor(red: Double(background.x), green: Double(background.y), blue: Double(background.z), alpha: 1)
-        delegate = self
+    init(host: VisualizationHost, renderer: StageRenderer) {
+        self.host = host
+        faces = CanvasFaces(host: host, renderer: renderer)
+        super.init(frame: .zero)
+        addSubview(faces)
         // Verbs from the palette and messages from probes are dropped here, as text.
         registerForDraggedTypes([.string])
         setAccessibilityRole(.group)
-        setAccessibilityLabel(visualization.title)
     }
 
     @available(*, unavailable)
@@ -68,22 +84,13 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // MARK: Drawing
-
-    nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-    nonisolated func draw(in view: MTKView) {
-        MainActor.assumeIsolated { drawFrame() }
+    override func layout() {
+        super.layout()
+        faces.frame = bounds
     }
 
-    private func drawFrame() {
-        guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
-              let commands = renderer.makeCommandBuffer() else { return }
-        let snapshot = canvas.frame(at: CACurrentMediaTime(), viewSize: bounds.size)
-        renderer.encode(snapshot, into: commands, pass: pass, size: bounds.size, pixelScale: window?.backingScaleFactor ?? 2)
-        commands.present(drawable)
-        commands.commit()
-    }
+    /// Everything that happens over the canvas is its own, not the faces'.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     // MARK: Pointer
 
@@ -167,6 +174,15 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
 
     override func magnify(with event: NSEvent) {
         canvas.zoom(by: 1 + event.magnification, at: location(of: event))
+    }
+
+    /// Two fingers turning turn the City view, about the pointer. Let go near enough to upright, it goes the rest of the way.
+    override func rotate(with event: NSEvent) {
+        guard host.style == .city, host.canDrawCity else { return }
+        // AppKit has the fingers' turn anticlockwise, and turning the ground that way turns the view clockwise.
+        canvas.turn(by: CGFloat(event.rotation) * .pi / 180, at: location(of: event))
+        canvas.hover(at: nil)
+        if event.phase == .ended, abs(canvas.attitude.heading) < 7 * .pi / 180 { host.faceUp() }
     }
 
     override func smartMagnify(with event: NSEvent) {
@@ -286,6 +302,7 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
     // MARK: VoiceOver
 
     override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityLabel() -> String? { canvas.title }
 
     override func accessibilityChildren() -> [Any]? {
         guard let window else { return [] }

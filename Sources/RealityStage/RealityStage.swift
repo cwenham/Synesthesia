@@ -7,13 +7,13 @@ import Stage
 import simd
 
 /// Draws a ``StageSnapshot`` as a city, with RealityKit: tiles stand on the ground as tall as their queues, lit by a sun that
-/// casts their shadows. Whatever shows it (a `RealityView`, or a ``RealityPicture``) adds ``root`` to its scene, looks through
-/// ``camera``, and calls ``show(_:size:pixelScale:)`` before each frame.
+/// casts their shadows. Whatever draws it (``CityRenderer``) adds ``root`` to its scene, looks through ``camera``, and calls
+/// ``show(_:size:pixelScale:)`` before each frame.
 ///
 /// RealityKit keeps its scene from frame to frame, while the snapshot is made anew. So this holds what it last drew, and
 /// touches only what's different: a still pipeline costs nothing.
 ///
-/// Making one compiles its materials, which takes a second or two, so it's made once and kept.
+/// Making one compiles its materials, which takes a second or so, off the main thread; it's made once and kept.
 @MainActor
 public final class RealityStage {
     /// Everything it draws, the light and the camera.
@@ -63,12 +63,12 @@ public final class RealityStage {
     /// the shadows' reach and the nearest thing the camera sees hold at every zoom.
     static let viewingDistance: Float = 2
 
-    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
+    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) async throws {
         guard let device, let queue = device.makeCommandQueue() else { throw RealityStageError.noGPU }
         self.queue = queue
-        kernels = try Kernels(device: device)
+        kernels = try await Kernels(device: device)
         atlas = try AtlasCopy(device: device)
-        materials = try Materials(device: device, atlas: atlas.resource)
+        materials = try await Materials(device: device, atlas: atlas.resource)
         plates = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .zoom)
         wires = RecordMesh(kernel: kernels.wires, pattern: .quad, material: materials.wire, dependsOn: .zoom)
         // Their number is always changing, so there's room from the start.

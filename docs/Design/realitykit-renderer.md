@@ -19,7 +19,7 @@ The design keeps to macOS 15 with no macOS 26 features, and this Mac runs 15.8. 
 
 | Needed for | API | macOS 15? | visionOS? |
 |---|---|---|---|
-| The view | `RealityView` | yes | yes |
+| The view | `RealityView` (on the Mac, `RealityRenderer` in an `MTKView`: see step 6) | yes | yes |
 | Particles and wires written by the GPU | `LowLevelMesh` with `replace(bufferIndex:using:)` from a command buffer | yes | yes |
 | The glyph atlas as a texture | `LowLevelTexture` | yes | yes |
 | Distance-field text, glowing particles | `ShaderGraphMaterial` | yes | yes |
@@ -152,7 +152,7 @@ In `Stage`, with nothing RealityKit-specific:
 - **Lit surfaces are fully rough.** Anything smoother shows the sun as a white glint, even with no specular. Fully rough, RealityKit lights a surface up to about 15% less from some angles, and pale colours a little more than dark ones, so the light's level is set for dark ones (`CityLook.Light.fullIntensity`, measured). Level ground in the sun then has the theme's colour to within 3 in 255 with a white sun; the theme's is slightly warm.
 - **A see-through lit material still adds the sun's glare where it's fully clear,** which showed as faint squares round plates, so the surface discards those pixels.
 - **An unlit surface's colours are exact:** a Tap's line matches the Metal stage's to within 1 in 255.
-- **The view's tone mapping** is still to be checked, in step 6.
+- **The view's tone mapping** was checked in step 6, and is why the City isn't drawn in a `RealityView`.
 
 ### 4. Particles
 
@@ -199,11 +199,26 @@ In `Stage`, with nothing RealityKit-specific:
 - **Tilting with the zoom, as maps do, is City's default (R6):** flat at the mesh and the boundary, rising as you zoom into a host and further into a pipeline, along the theme's curve. Because the pitch follows the camera's scale, it eases whenever the zoom does.
 - **Turning and tilting by hand:** the trackpad's rotate gesture turns the heading. A tilt can also be chosen from the View menu (Flat, Tilted, Low) and a small control on the canvas, so nothing important depends on a modifier key. Choosing one holds that pitch, and View ▸ Tilt with Zoom (ticked by default) goes back to following the zoom. ⌃-click stays the right-click.
 
+**Done 26 December 2026,** in `SynesthesiaMac/CanvasView.swift` and `CanvasFaces.swift`, `Stage/Attitude.swift` and `VisualizationHost.swift`, and `SynesthesiaUI/ViewControls.swift`. What came out differently, and what later steps should know:
+
+- **The City is drawn by `RealityRenderer`, not `RealityView`.** On macOS 15 a `RealityView` maps its colours for a brighter display with no way to stop it: white came out as 214 of 255, and the ground a third darker than the theme's. It also kept updating 60 times a second when hidden. `RealityRenderer` drawing into an `MTKView` gives the theme's colours exactly, costs about the same, and stops when it's paused. `CityRenderer` in `RealityStage` does this, for windows and for pictures.
+- **The scene mustn't change while RealityKit is encoding it,** which it does on a thread of its own after `updateAndRender` returns: doing so crashed. `CityRenderer.isReady` says when the last frame has been encoded, and a window leaves out a frame rather than wait.
+- **One view takes every event** (`CanvasView`), over two that only draw: a face for each style (`CanvasFaces`). Only the one in front draws. The City's is made the first time it's asked for, and fades in once it has something to show, so the Flat view stays up until then.
+- **Its materials are compiled away from the main thread, one after another.** Compiled all at once, 2 tries in 14 failed and one crashed; one after another, 48 of 48 worked, in about 0.4 seconds each once the first was done.
+- **`VisualizationHost` holds the style and the tilt,** and each visualisation which way it's turned (`ViewAttitude`). Tilt through `take` and `turn(by:at:)`, never by setting the camera's pitch. Going back to Flat, the City's drawn until it's level.
+- **A pipeline shown whole is fitted again as it tilts;** after a pan or a zoom, tilting keeps the centre and the scale.
+- **From above, the City is still tilted by a tenth of a degree** (`ViewTilt.fromAbove`), so that the pointer allows for heights. Only the Flat view has none at all (`Camera.isFlat`).
+- **Labels give up lines when tilted.** Rows are seen closer together than labels are tall, so a line that would run into the tile in front, or its name, is left out: first what a module is, then what it's doing now, never its name (`TiltedLabels`). The hover card has them all.
+- **The controls:** View ▸ Flat (⌘1) and City (⌘2), Tilt, Turn Left and Right (⌥⌘← and ⌥⌘→) and Face Up the Page (⌥⌘↑). On the canvas, by the zoom buttons: Flat or City, and in the City its tilt and a compass, which turns the view when dragged round and faces it up the page when clicked.
+- **The style and tilt are kept between runs** for the app, which has one window.
+- **`capture_view` draws whichever view is shown** already, brought forward from step 7, since the Metal renderer can't draw a tilted camera.
+- **For step 8:** on the iMac Pro, busy with other things, the City drew 40 to 50 frames a second in a window of 1300 × 860 points, and 26 to 39 in one of 1600 × 1000 where the Flat view drew 56. A debug build draws about 8, so judge it in a release one. In both views the main thread also stalls for 0.3 to 0.7 seconds now and then while a pipeline's module table is open, but not on the mesh: a sample put most of it in SwiftUI's updates, so look there too. Measure it with the Mac quiet before changing anything.
+
 ### 7. Claude and MCP
 
 - **`describe_view`** says which view is shown, with its pitch and heading and whether the tilt follows the zoom.
 - **`show`** can take an `angle`.
-- **`capture_view`** draws from `RealityRenderer` when the City view is shown.
+- **`capture_view`** draws from `RealityRenderer` when the City view is shown. Done in step 6.
 - **Rules:** the tools stay written once, in `Assistant`. Their definitions change between conversations, never during one.
 
 ### 8. Measure, then the background
@@ -237,7 +252,7 @@ Added 1 December 2026. More visualisations are planned besides the Continuum: on
 - **The direction means something.** Going deeper (Continuum → Messages → Contents) turns one way, and coming back turns the other, so it reads like turning a card over and back again.
 - **Timing:** about 0.7 s, easing in and out like a card turned by hand. With Reduce Motion on, it's a crossfade.
 - **Input** goes to neither visualisation during the flip, then to the incoming one. Pointer events during the flip are dropped.
-- **The outgoing face freezes at its last frame,** and the `RealityView` is paused while the flip runs, so only one RealityKit renderer draws at a time. Step 0 found a `RealityView` and a `RealityRenderer` drawing together fell to 34 and 25 frames a second. Keeping both faces live is only for Macs where a measurement shows two frames fit the display's budget; this is to be re-measured on Apple silicon before deciding for good.
+- **The outgoing face freezes at its last frame,** and the City's face is paused while the flip runs, so only one RealityKit renderer draws at a time. Step 0 found a `RealityView` and a `RealityRenderer` drawing together fell to 34 and 25 frames a second. Keeping both faces live is only for Macs where a measurement shows two frames fit the display's budget; this is to be re-measured on Apple silicon before deciding for good.
 
 ### Where it goes in the order of work
 
@@ -245,8 +260,8 @@ Added 1 December 2026. More visualisations are planned besides the Continuum: on
   - **`hit` isn't in the protocol.** What can be hit differs by visualisation, and the surface needed it only to find a tile to drag, which is `TileEditing.pressTile(at:)` now. `PressedTile` carries the drag and the drop.
   - **The tools** ask the `Viewer` for its `visualization`. `describe_view` and the sidebar's note still describe the Continuum's own levels, flows and boundary, through `visualization as? ContinuumStage`; each new visualisation will need its own description (step 7).
   - **The Continuum hands back a message it can't show** with the focus it was given, until the view is about something else.
-  - **Nothing calls `activate()` or `deactivate()` yet.** `VisualizationHost` will, in step 6. The Continuum starts active.
-- **With step 6:** `VisualizationHost`, with the shared pointer handling going through it.
+  - **`VisualizationHost` calls `activate()` and `deactivate()`,** since step 6.
+- **With step 6:** `VisualizationHost`, with the shared pointer handling going through it. **Done.**
 - **After step 6:** the flip, tested with a visualisation that exists only in the tests, such as a plain grid of labelled tiles, so it's ready before the first real one. It could wait for the first real one instead; the seams are what matter now.
 - **In step 7:** `describe_view` names the visualisation and `show` can take one. The tools' definitions list every visualisation the app has, fixed when it's built, so they never change within a conversation.
 
@@ -255,7 +270,7 @@ Added 1 December 2026. More visualisations are planned besides the Continuum: on
 - **`CLAUDE.md`:** `RealityStage` joins the targets that import neither SwiftUI, AppKit nor UIKit. A rule: "Both renderers draw the same snapshot; nothing in `Stage` knows which one is drawing." And another: "A visualisation is a `Visualization` registered with the window's `VisualizationHost`; surfaces and tools talk to the protocol, never to `ContinuumStage` directly." And, from step 0: "`LowLevelMesh`es are written only through a command buffer, never from the CPU", and "Closures handed to RealityKit or Metal (`onComplete`, `addCompletedHandler`) are made in `nonisolated` functions; one written inside `@MainActor` code traps when RealityKit calls it on its own thread." `RealityStage` is in Swift 6's language mode, which catches most of those at compile time.
 - **`Package.swift`:** the `RealityStage` target, depending on `Stage` and `MetalStage`, compiled with `-O` in debug as `MetalStage` is, and `RealityStageTests`.
 - **`architecture-round-1.md`, section 11 (R3):** this becomes step 11, and the iPad moves to step 12.
-- **The iPad** then gets this view without extra work, since `RealityView` and `CustomMaterial` run on iOS 18.
+- **The iPad** then needs only a surface of its own: `CityRenderer` and `CustomMaterial` run on iOS 18. Check whether its `RealityView` maps colours as the Mac's does before choosing it.
 
 ## Not in this plan
 

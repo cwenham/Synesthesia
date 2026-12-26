@@ -45,6 +45,14 @@ struct Sight {
         return StageWire(id: wire.id, kind: wire.kind, points: seen(wire), color: wire.color).distance(to: point)
     }
 
+    /// Where a tile is seen, from the ground to its roof; nil where it isn't drawn.
+    func area(of tile: StageTile) -> CGRect? {
+        let frame = tile.frame
+        guard scale(at: CGPoint(x: frame.midX, y: frame.midY)) != nil else { return nil }
+        let corners = [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.minX, y: frame.maxY)]
+        return CGRect(around: corners.flatMap { corner in [0, tile.height].map { camera.viewPoint(corner, height: $0, in: viewSize) } })
+    }
+
     /// Where a label that keeps its size on screen is seen, given where it lies flat on the ground and the point it's the
     /// label of: tilted, it turns to face the camera about that point.
     func area(ofLabel label: CGRect, of point: CGPoint) -> CGRect {

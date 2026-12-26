@@ -114,7 +114,10 @@ public final class ContinuumStage {
     @ObservationIgnored var drawnFlows: [(id: String, wire: StageWire)] = []
     @ObservationIgnored var drawnEndpoints: [(id: String, frame: CGRect)] = []
 
+    /// Which way the camera looks, which eases in its own time.
+    private var attitudeEasing = AttitudeEasing()
     @ObservationIgnored var camera = Camera(scale: 0.1)
+    /// Where the camera is going and how close.
     @ObservationIgnored var cameraEasing: Easing<Camera>?
     @ObservationIgnored var viewSize: CGSize = .zero
     @ObservationIgnored var time: Double = 0
@@ -226,6 +229,7 @@ public final class ContinuumStage {
             camera = easing.value(at: time)
             if easing.isDone(at: time) { cameraEasing = nil }
         }
+        camera = looking(camera)
         settleIfStill()
         followBoundaryLevel()
 
@@ -660,8 +664,14 @@ public final class ContinuumStage {
 
     // MARK: Camera
 
-    /// Where the camera is going, or is.
-    private var destination: Camera { cameraEasing?.to ?? camera }
+    /// Where the camera is going, or is, looking the way it will there.
+    private var destination: Camera { settled(cameraEasing?.to ?? camera) }
+
+    /// `camera` tilted and turned as the view is now, and as it will be once it has eased to its attitude.
+    private func looking(_ camera: Camera) -> Camera { attitudeEasing.applied(to: camera, at: time, look: theme.city.tilt) }
+    private func settled(_ camera: Camera) -> Camera { attitudeEasing.settled(camera, look: theme.city.tilt) }
+
+    public var attitude: ViewAttitude { attitudeEasing.attitude }
 
     /// The camera now, for tests and overlays.
     public var currentCamera: Camera { camera }
@@ -677,7 +687,7 @@ public final class ContinuumStage {
         guard viewSize.width > margin * 2, viewSize.height > margin * 2 else {
             return destination.moved(to: CGPoint(x: rect.midX, y: rect.midY), scale: camera.scale)
         }
-        return destination.fitting(rect, in: viewSize, margin: margin, closest: cap, furthest: 0.002, otherwise: camera.scale)
+        return destination.fitting(rect, in: viewSize, margin: margin, closest: cap, furthest: 0.002, otherwise: camera.scale, looking: settled)
     }
 
     func ease(to target: Camera) {
@@ -766,8 +776,28 @@ public final class ContinuumStage {
         } else if factor < 1 {
             pastClosest = 1
         }
-        camera = camera.zoomed(by: factor, at: point, in: viewSize, minimum: minimumScale)
+        camera = camera.zoomed(by: factor, at: point, in: viewSize, minimum: minimumScale, looking: looking)
         movedAt = time
+    }
+
+    /// Turning goes round the pointer.
+    public func turn(by angle: CGFloat, at point: CGPoint) {
+        cameraEasing = nil
+        followsLayout = false
+        attitudeEasing.turn(by: angle)
+        camera = camera.turned(by: angle, at: point, in: viewSize)
+        movedAt = time
+    }
+
+    /// Tilts and turns the view about its middle, staying as close. What it shows whole stays whole, though, until the
+    /// person moves the view, so it goes a little further off to tilt.
+    public func take(_ attitude: ViewAttitude, animated: Bool) {
+        guard attitude != self.attitude else { return }
+        attitudeEasing.take(attitude, from: camera, at: time, look: theme.city.tilt, animated: animated)
+        if followsLayout, fitted, viewSize.width > 0, focus?.module == nil, let target = target(for: focus) {
+            if animated { ease(to: target) } else { (cameraEasing, camera) = (nil, target) }
+        }
+        camera = looking(camera)
     }
 
     /// Zooms in or out a step around the middle, eased. Zooming in at the closest zoom opens the selected module's text.

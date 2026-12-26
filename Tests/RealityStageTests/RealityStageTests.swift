@@ -5,6 +5,7 @@ import ImageIO
 import MeepClient
 import Metal
 import MetalStage
+import QuartzCore
 import Simulation
 import Testing
 import TestSupport
@@ -18,10 +19,10 @@ import simd
 @Suite(.serialized, .simulatedHosts, .enabled(if: MTLCreateSystemDefaultDevice() != nil, "needs a GPU"))
 struct RealityStageTests {
     /// Making one takes a second or two, so the tests share it, one at a time.
-    private static let shared = Result { try RealityPicture(try RealityStage()) }
+    private static let shared = Task { try await CityRenderer() }
     /// Where to save pictures, if anywhere.
     private static let pictures = ProcessInfo.processInfo.environment["SYNESTHESIA_SNAPSHOTS"]
-    private var picture: RealityPicture { get throws { try Self.shared.get() } }
+    private var picture: CityRenderer { get async throws { try await Self.shared.value } }
     private let size = CGSize(width: 1100, height: 640)
 
     // MARK: Colours
@@ -156,7 +157,7 @@ struct RealityStageTests {
     // MARK: Work
 
     @Test func aStillStageDoesNothingAndAGrowingQueueRebuildsNothing() async throws {
-        let stage = try picture.stage
+        let stage = try await picture.stage
         var snapshot = StageSnapshot()
         snapshot.tiles = (0..<40).map { index in
             StageTile(id: "m\(index)", shape: .rectangle, frame: CGRect(x: CGFloat(index) * 130, y: 0, width: 108, height: 52), color: StageColor(1, 0.7, 0.2, 1), height: 10)
@@ -184,12 +185,47 @@ struct RealityStageTests {
     @Test func aRunningPipelineIsNeverRebuilt() async throws {
         let (canvas, session) = try await running(PipelineSpec.demo)
         defer { session.stop() }
-        let stage = try picture.stage
+        let stage = try await picture.stage
         canvas.show(MeepAddress(host: "sim", pipeline: "orders"), animated: false)
         try await settle(canvas, seconds: 1.5) { try stage.show($0, size: size, pixelScale: 1) }
         let before = stage.work
         try await settle(canvas, seconds: 1) { try stage.show($0, size: size, pixelScale: 1) }
         #expect(stage.work.rebuilt == before.rebuilt)
+    }
+
+    /// As a window draws: each frame as soon as it can, without waiting for the last to reach the screen, while meshes come,
+    /// grow and go. RealityKit reads the scene on a thread of its own, and crashed when it changed too soon.
+    @Test func framesFollowEachOtherWithoutWaiting() async throws {
+        let picture = try await picture
+        let layer = CAMetalLayer()
+        layer.device = picture.device
+        layer.pixelFormat = CityRenderer.pixelFormat
+        layer.framebufferOnly = false
+        layer.drawableSize = CGSize(width: 320, height: 200)
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 0.3, pitch: 0.6)
+        let before = picture.framesDrawn
+        var asked = 0
+        let deadline = ContinuousClock.now + .seconds(30)
+        while asked < 150 {
+            guard ContinuousClock.now < deadline else { break }
+            guard picture.isReady, let drawable = layer.nextDrawable() else {
+                try await Task.sleep(for: .milliseconds(1))
+                continue
+            }
+            asked += 1
+            snapshot.tiles = (0..<(asked * 7 % 60)).map { index -> StageTile in
+                let place = CGPoint(x: CGFloat(index % 10) * 130, y: CGFloat(index / 10) * 90)
+                let frame = CGRect(origin: place, size: CGSize(width: 100 + CGFloat(asked % 5), height: 52))
+                return StageTile(id: "m\(index)", shape: index % 2 == 0 ? .rectangle : .send, frame: frame, color: StageColor(1, 0.7, 0.2, 1), height: CGFloat(asked))
+            }
+            snapshot.particles = (0..<(asked * 40)).map { index -> StageParticle in
+                StageParticle(position: CGPoint(x: CGFloat(index + asked), y: CGFloat(index % 300)), color: StageColor(1, 1, 1, 1), size: 3, style: .message)
+            }
+            try picture.draw(snapshot, on: drawable, size: CGSize(width: 160, height: 100), pixelScale: 2)
+        }
+        while picture.framesDrawn < before + asked, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(asked == 150 && picture.framesDrawn == before + asked)
     }
 
     // MARK: Pictures
@@ -201,10 +237,10 @@ struct RealityStageTests {
         let size = Self.pictures == nil ? CGSize(width: 560, height: 344) : CGSize(width: 1400, height: 860)
         for name in ["orders", "warehouse"] {
             canvas.show(MeepAddress(host: "sim", pipeline: name), animated: false)
-            canvas.camera.pitch = 0
+            canvas.take(.map, animated: false)
             let level = try await picture.image(of: settle(canvas, size: size, seconds: 1.5), size: size)
             save(level, as: "city-\(name)-map")
-            canvas.camera.pitch = 0.9
+            canvas.take(ViewAttitude(tilt: .held(0.9)), animated: false)
             var last = try await settle(canvas, size: size, seconds: 0.1)
             for (index, _) in last.tiles.enumerated() { last.raise(index, to: Theme.standard.city.height(queued: [0, 5, 100, 3000, 100_000][index % 5])) }
             let tilted = try await picture.image(of: last, size: size)
@@ -214,7 +250,7 @@ struct RealityStageTests {
         }
         try await drawTangle(size: size)
         canvas.show(nil, animated: false)
-        canvas.camera.pitch = 0.7
+        canvas.take(ViewAttitude(tilt: .held(0.7)), animated: false)
         save(try await picture.image(of: settle(canvas, size: size, seconds: 1.5), size: size), as: "city-mesh-tilted")
     }
 

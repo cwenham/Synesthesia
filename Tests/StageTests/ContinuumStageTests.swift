@@ -157,7 +157,7 @@ struct ContinuumStageTests {
         #expect(focused.last == .some(MeepAddress(host: "east", pipeline: "orders")))
     }
 
-    /// Tilted, which only the City view will do, the camera keeps its tilt wherever it's sent, and the pointer still finds
+    /// Tilted, as only the City view does, the camera keeps its tilt wherever it's sent, and the pointer still finds
     /// what's drawn under it.
     @Test func tiltedTheViewStillGoesWhereItsSent() async throws {
         let (continuum, sessions) = try await mesh()
@@ -165,8 +165,7 @@ struct ContinuumStageTests {
         let canvas = ContinuumStage(continuum: continuum)
         var time = 1.0
         run(canvas, from: &time, for: 0.1)
-        canvas.camera.pitch = 0.9
-        canvas.camera.heading = 0.3
+        canvas.take(ViewAttitude(tilt: .held(0.9), heading: 0.3), animated: false)
         let orders = MeepAddress(host: "east", pipeline: "orders")
         canvas.show(orders)
         run(canvas, from: &time, for: 1.2)

@@ -13,8 +13,10 @@ public final class Workspace {
     public let continuum: Continuum
     /// The whole Continuum as the canvas draws it, in one zoom from the mesh to a pipeline (design, section 2).
     public let canvas: ContinuumStage
-    /// The visualisation the window shows. The Continuum is the only one yet.
-    public var visualization: any Visualization { canvas }
+    /// The visualisations the window can show, and the style it shows one in. The Continuum is the only one yet.
+    public let views: VisualizationHost
+    /// The one it shows.
+    public var visualization: any Visualization { views.showing }
     /// The host or pipeline selected in the sidebar, or nil for the whole mesh. Selecting one moves the canvas to it;
     /// moving the canvas onto another selects that.
     public var selection: MeepAddress? {
@@ -93,6 +95,7 @@ public final class Workspace {
         self.language = language
         self.sources = sources
         canvas = ContinuumStage(continuum: continuum)
+        views = VisualizationHost(canvas)
         canvas.onFocus = { [weak self] address in self?.follow(address) }
         canvas.onSelect = { [weak self] address in self?.follow(address) }
     }

@@ -322,6 +322,7 @@ public final class PipelineStage {
         }
 
         var snapshot = StageSnapshot()
+        var labels: [TileLabel] = []
         snapshot.camera = camera
         snapshot.time = time
         snapshot.theme = theme
@@ -452,7 +453,13 @@ public final class PipelineStage {
             drawn.storeyGlow = flows.storeys.glow(at: time, look: theme.city)
             snapshot.tiles.append(drawn)
             drawEdge(of: module, tile: tile, face: face, isLit: current && !module.isNew, into: &snapshot)
-            addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)
+            labels.append(label(of: module, tile: tile, face: face, current: current))
+        }
+        if camera.isFlat {
+            snapshot.texts += labels.flatMap(\.lines)
+        } else {
+            var tilted = TiltedLabels(among: snapshot.tiles, seenBy: Sight(camera, in: viewSize), shaper: .shared)
+            snapshot.texts += tilted.fit(labels)
         }
         drawDraggedTile(into: &snapshot)
         return snapshot
@@ -823,18 +830,21 @@ public final class PipelineStage {
 
     // MARK: Labels
 
-    private func addLabel(for module: StageModule, tile: PlacedTile, face: CGRect, current: Bool, into snapshot: inout StageSnapshot) {
+    private func label(of module: StageModule, tile: PlacedTile, face: CGRect, current: Bool) -> TileLabel {
+        var label = TileLabel()
         // Text too small to read isn't drawn.
-        let anchor = face.labelAnchor(heading: camera.heading), x = anchor.x
-        var y = anchor.y + theme.tiles.depth + theme.labels.gap
-        let scale = scale(at: anchor)
-        if scale * theme.labels.titleFont.size >= theme.labels.smallestTitle {
-            snapshot.texts.append(StageText(tile.title, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.titleFont, color: current ? theme.colors.title : theme.colors.detail, tile: module.key))
+        let anchor = face.labelAnchor(heading: camera.heading), scale = scale(at: anchor)
+        var origin = CGPoint(x: anchor.x, y: anchor.y + theme.tiles.depth + theme.labels.gap)
+        func line(_ string: String, _ font: StageFont, _ color: StageColor) -> StageText {
+            StageText(string, at: origin, of: anchor, font: font, color: color, tile: module.key)
         }
-        y += theme.labels.detailLineHeight
-        guard scale * theme.labels.detailFont.size >= theme.labels.smallestDetail else { return }
-        snapshot.texts.append(StageText(tile.detail, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
-        y += theme.labels.noteLineHeight
+        if scale * theme.labels.titleFont.size >= theme.labels.smallestTitle {
+            label.title = line(tile.title, theme.labels.titleFont, current ? theme.colors.title : theme.colors.detail)
+        }
+        guard scale * theme.labels.detailFont.size >= theme.labels.smallestDetail else { return label }
+        origin.y += theme.labels.detailLineHeight
+        label.detail = line(tile.detail, theme.labels.detailFont, theme.colors.detail)
+        origin.y += theme.labels.noteLineHeight
         let note: (String, StageColor)? = module.isRemoved ? ("to be removed", theme.colors.error)
             : module.isProposed ? ("proposed", theme.colors.proposed)
             : module.isChanged ? ("changed", theme.colors.proposed)
@@ -842,17 +852,18 @@ public final class PipelineStage {
             : module.isNew ? ("not running yet", theme.colors.detail)
             : nil
         if let (text, color) = note {
-            snapshot.texts.append(StageText(text, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.rateFont, color: color, tile: module.key))
-            return
+            label.note = line(text, theme.labels.rateFont, color)
+            return label
         }
-        guard current else { return }
+        guard current else { return label }
         var rate = StageFormat.rate(module.role == .source || module.counts.received == 0 && module.counts.emitted > 0
             ? module.rate(.emitted) : module.rate(.received))
         if module.counts.queued > 0 { rate += ", \(StageFormat.count(module.counts.queued)) queued" }
         // Refusals at its gate say so where they happen; the hover card says why.
         let denied = module.rate(.denied)
         if denied > 0 { rate += ", \(StageFormat.rate(denied)) denied" }
-        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.rateFont, color: denied > 0 ? theme.colors.error : tile.color, tile: module.key))
+        label.note = line(rate, theme.labels.rateFont, denied > 0 ? theme.colors.error : tile.color)
+        return label
     }
 
     // MARK: Pointer and gestures

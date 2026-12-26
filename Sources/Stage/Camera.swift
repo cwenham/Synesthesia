@@ -135,13 +135,33 @@ public struct Camera: Sendable, Equatable {
         return camera
     }
 
-    /// Zoomed by `factor`, keeping the ground under `anchor` (in view points) where it is, no further out than `minimum`.
-    public func zoomed(by factor: CGFloat, at anchor: CGPoint, in size: CGSize, minimum: CGFloat = Camera.minimumScale) -> Camera {
-        let held = gripped(anchor, in: size)
+    /// Changed by `change`, but moved to keep the ground under `anchor` (in view points) where it is.
+    func holding(_ anchor: CGPoint, in size: CGSize, _ change: (inout Camera) -> Void) -> Camera {
+        var changed = self
+        change(&changed)
+        // Low enough down the view for both to have ground there.
+        let held = changed.gripped(gripped(anchor, in: size), in: size)
         let fixed = worldPoint(held, in: size)
-        let zoomed = moved(to: .zero, scale: min(max(scale * factor, minimum), Self.maximumScale))
-        let offset = zoomed.worldPoint(held, in: size)
-        return zoomed.moved(to: CGPoint(x: fixed.x - offset.x, y: fixed.y - offset.y), scale: zoomed.scale)
+        changed.center = .zero
+        let offset = changed.worldPoint(held, in: size)
+        changed.center = CGPoint(x: fixed.x - offset.x, y: fixed.y - offset.y)
+        return changed
+    }
+
+    /// Zoomed by `factor`, keeping the ground under `anchor` (in view points) where it is, no further out than `minimum`.
+    /// `looking` tilts and turns it for its new scale, if that's to change with it.
+    public func zoomed(
+        by factor: CGFloat, at anchor: CGPoint, in size: CGSize, minimum: CGFloat = Camera.minimumScale, looking: (Camera) -> Camera = { $0 }
+    ) -> Camera {
+        holding(anchor, in: size) { camera in
+            camera.scale = min(max(scale * factor, minimum), Self.maximumScale)
+            camera = looking(camera)
+        }
+    }
+
+    /// Turned by `angle`, clockwise as on a compass, keeping the ground under `anchor` (in view points) where it is.
+    public func turned(by angle: CGFloat, at anchor: CGPoint, in size: CGSize) -> Camera {
+        holding(anchor, in: size) { $0.heading += angle }
     }
 
     /// Moved by `offset` in view points, as content dragged that far, ending with the pointer at `anchor`: the ground that
@@ -165,20 +185,22 @@ public struct Camera: Sendable, Equatable {
 
     /// Tilted and turned as it is, but showing all of `rect` in a view of `size`, with a margin, no closer than `closest`
     /// nor further out than `furthest`. With no rect or no view to fit it in, it looks at its middle, at `otherwise`.
+    /// `looking` tilts and turns it for its scale, if that goes by how close it is.
     public func fitting(
-        _ rect: CGRect, in size: CGSize, margin: CGFloat = 48, closest: CGFloat = 1.5, furthest: CGFloat = Camera.minimumScale, otherwise: CGFloat = 1
+        _ rect: CGRect, in size: CGSize, margin: CGFloat = 48, closest: CGFloat = 1.5, furthest: CGFloat = Camera.minimumScale, otherwise: CGFloat = 1,
+        looking: (Camera) -> Camera = { $0 }
     ) -> Camera {
         let middle = CGPoint(x: rect.midX, y: rect.midY)
-        guard rect.width > 0, rect.height > 0, size.width > 0, size.height > 0 else { return moved(to: middle, scale: otherwise) }
+        guard rect.width > 0, rect.height > 0, size.width > 0, size.height > 0 else { return looking(moved(to: middle, scale: otherwise)) }
         let room = CGSize(width: size.width - margin * 2, height: size.height - margin * 2)
         func within(_ scale: CGFloat) -> CGFloat { min(max(min(scale, closest), furthest), Self.maximumScale) }
-        var camera = moved(to: middle, scale: within(min(room.width / rect.width, room.height / rect.height)))
-        guard !isFlat, room.width > 0, room.height > 0 else { return camera }
+        var camera = looking(moved(to: middle, scale: within(min(room.width / rect.width, room.height / rect.height))))
+        guard !camera.isFlat, room.width > 0, room.height > 0 else { return camera }
         // Tilted, how large it's seen depends on where it's seen, so it's brought to fit by steps, each much closer.
         for _ in 0..<24 {
             let shown = camera.viewRect(rect, in: size)
             let center = camera.worldPoint(CGPoint(x: shown.midX, y: shown.midY), in: size)
-            camera = camera.moved(to: center, scale: within(camera.scale * min(room.width / shown.width, room.height / shown.height)))
+            camera = looking(camera.moved(to: center, scale: within(camera.scale * min(room.width / shown.width, room.height / shown.height))))
         }
         return camera
     }

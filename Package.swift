@@ -65,7 +65,7 @@ let package = Package(
         // SwiftUI shared by the Mac and iPad apps, the Claude sidebar among it.
         .target(name: "SynesthesiaUI", dependencies: ["Credentials", "ContinuumKit", "Stage", "CodeEditing", "LanguageClient", "MeepClient", "FlowKit", "Transport", "Assistant"]),
         // The Mac app: its windows, menus and the hosts it starts with.
-        .executableTarget(name: "SynesthesiaMac", dependencies: ["Credentials", "SynesthesiaUI", "ContinuumKit", "MeepClient", "Simulation", "Stage", "MetalStage", "Assistant", "Transport", "CodeEditing", "LanguageClient"]),
+        .executableTarget(name: "SynesthesiaMac", dependencies: ["Credentials", "SynesthesiaUI", "ContinuumKit", "MeepClient", "Simulation", "Stage", "MetalStage", "RealityStage", "Assistant", "Transport", "CodeEditing", "LanguageClient"]),
         // synesthesia-mcp, in the app bundle: joins an MCP client's standard input and output to the app's socket.
         .executableTarget(name: "SynesthesiaMCPBridge", dependencies: ["Transport"]),
 
