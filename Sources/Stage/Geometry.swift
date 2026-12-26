@@ -12,7 +12,8 @@ extension TileShape {
         case .circle: return (hx * hx - along * along).squareRoot()
         // The inverted triangle's right edge runs from its top right corner to its point at the bottom.
         case .filter: return hx * (hy - along) / (2 * hy)
-        case .send: return hx - 2 * hx * abs(along) / (2 * hy)
+        // Its right-hand point is half way down, and its top and bottom corners are at the left.
+        case .send: return hx - 2 * hx * abs(along) / hy
         }
     }
 
@@ -24,7 +25,7 @@ extension TileShape {
         case .rectangle, .send: return -hx
         case .circle: return -(hx * hx - along * along).squareRoot()
         case .filter: return -hx * (hy - along) / (2 * hy)
-        case .receive: return -hx + 2 * hx * abs(along) / (2 * hy)
+        case .receive: return -hx + 2 * hx * abs(along) / hy
         }
     }
 
@@ -33,6 +34,40 @@ extension TileShape {
         let hy = size.height / 2
         guard abs(point.y) <= hy else { return false }
         return point.x >= leftEdge(atY: point.y, size: size) - 2 && point.x <= rightEdge(atY: point.y, size: size) + 2
+    }
+
+    /// How far along the line from `a` to `b` it first comes inside the shape, from 0 to 1, with both from the tile's middle;
+    /// nil if it never does.
+    func entry(from a: CGPoint, to b: CGPoint, size: CGSize) -> CGFloat? {
+        if contains(a, size: size) { return 0 }
+        let along = CGVector(dx: b.x - a.x, dy: b.y - a.y)
+        let (hx, hy) = (size.width / 2, size.height / 2)
+        var (enters, leaves) = (CGFloat(0), CGFloat(1))
+        if self == .circle {
+            let square = along.dx * along.dx + along.dy * along.dy
+            let toward = -(a.x * along.dx + a.y * along.dy)
+            let under = toward * toward - square * (a.x * a.x + a.y * a.y - hx * hx)
+            guard square > 0, under >= 0 else { return contains(b, size: size) ? 1 : nil }
+            enters = (toward - under.squareRoot()) / square
+            return enters >= 0 && enters <= 1 ? enters : contains(b, size: size) ? 1 : nil
+        }
+        // Clockwise as seen, each side in turn cutting the line down to what's inside it.
+        let corners: [CGPoint] = switch self {
+        case .filter: [CGPoint(x: -hx, y: -hy), CGPoint(x: hx, y: -hy), CGPoint(x: 0, y: hy)]
+        case .send: [CGPoint(x: -hx, y: -hy), CGPoint(x: hx, y: 0), CGPoint(x: -hx, y: hy)]
+        case .receive: [CGPoint(x: hx, y: -hy), CGPoint(x: hx, y: hy), CGPoint(x: -hx, y: 0)]
+        case .rectangle, .circle: [CGPoint(x: -hx, y: -hy), CGPoint(x: hx, y: -hy), CGPoint(x: hx, y: hy), CGPoint(x: -hx, y: hy)]
+        }
+        for (index, corner) in corners.enumerated() {
+            let next = corners[(index + 1) % corners.count]
+            let side = CGVector(dx: next.x - corner.x, dy: next.y - corner.y)
+            let inside = side.dx * (a.y - corner.y) - side.dy * (a.x - corner.x)
+            let turning = side.dx * along.dy - side.dy * along.dx
+            if turning > 0 { enters = max(enters, -inside / turning) }
+            else if turning < 0 { leaves = min(leaves, -inside / turning) }
+            else if inside < 0 { return contains(b, size: size) ? 1 : nil }
+        }
+        return enters <= leaves ? enters : contains(b, size: size) ? 1 : nil
     }
 }
 

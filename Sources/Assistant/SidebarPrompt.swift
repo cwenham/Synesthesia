@@ -49,6 +49,10 @@ public enum SidebarPrompt {
                 lines.append("The canvas is on a pipeline: \(canvas.focus?.description ?? "none").")
             }
         }
+        if viewer.views.isTurnable {
+            let heading = Int(ContinuumTools.headingInDegrees(viewer.views))
+            lines.append("It's seen in the City view, tilt: \(viewer.views.tilt.asked)\(heading == 0 ? "" : ", turned to face \(heading)°").")
+        }
         if let selection = viewer.selection {
             lines.append("Selected in the list of hosts: \(selection).")
         } else {

@@ -46,6 +46,32 @@ actor TestClient {
     }
 }
 
+/// A visualisation that only keeps what it's about.
+@MainActor
+final class OtherVisualization: Visualization {
+    let name = "Other", title = "Something else"
+    var viewFocus = ViewFocus()
+    var isActive = false
+    var attitude = ViewAttitude.map
+    var currentCamera: Camera { Camera() }
+    var settledCamera: Camera { Camera() }
+    var currentViewSize = CGSize(width: 1000, height: 600)
+    func show(_ focus: ViewFocus, animated: Bool) { viewFocus = focus }
+    func activate() { isActive = true }
+    func deactivate() { isActive = false }
+    func frame(at time: Double, viewSize size: CGSize) -> StageSnapshot { StageSnapshot() }
+    func take(_ attitude: ViewAttitude, animated: Bool) { self.attitude = attitude }
+    func hover(at point: CGPoint?) {}
+    func click(at point: CGPoint, modifiers: StageModifiers) {}
+    func doubleClick(at point: CGPoint) {}
+    func pan(by offset: CGVector, to point: CGPoint?) {}
+    func zoom(by factor: CGFloat, at point: CGPoint) {}
+    func turn(by angle: CGFloat, at point: CGPoint) {}
+    func step(zoomingIn: Bool) {}
+    func fit() {}
+    func accessibilityItems() -> [StageAccessibilityItem] { [] }
+}
+
 /// A viewer over a simulated Continuum, with a canvas that zooms to what's selected, as the app's does.
 @MainActor
 final class TestViewer: Viewer {
@@ -56,7 +82,7 @@ final class TestViewer: Viewer {
     }
     private(set) var stage: PipelineStage?
     let canvasStage: ContinuumStage
-    var canvas: ContinuumStage? { canvasStage }
+    let views: VisualizationHost
     var images = 0
     private var session: HostSession?
 
@@ -65,6 +91,7 @@ final class TestViewer: Viewer {
     /// a `catalogue`, the host says what its own Meep has.
     init(slowly: Bool = false, name: String = "sim", flows: Bool = false, version: String = "simulated", catalogue: [VerbEntry]? = nil, and more: [PipelineSpec] = []) async throws {
         canvasStage = ContinuumStage(continuum: continuum)
+        views = VisualizationHost(canvasStage)
         let host = continuum.add(host: name, title: "Simulated", kind: .simulated)
         let link = SimulatedHost(name: name, latency: .milliseconds(1), pipelines: PipelineSpec.demo + more, version: version, commit: catalogue == nil ? nil : "bdef38aad95954b2", catalogue: catalogue)
         let settings: HostSession.Settings = slowly ? .init(replanEvery: .milliseconds(50), rateScale: 2)
@@ -384,6 +411,84 @@ struct ToolTests {
             return
         }
         #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    @Test func theViewsStyleAndAngleAreShownAndSaid() async throws {
+        let viewer = try await TestViewer()
+        defer { viewer.stop() }
+        let registry = ContinuumTools.registry(for: viewer), views = viewer.views, size = CGSize(width: 1000, height: 600)
+        var ahead = 0.0
+        func settle() {
+            for _ in 0..<3 {
+                ahead += 1
+                _ = viewer.canvasStage.frame(at: ProcessInfo.processInfo.systemUptime + ahead, viewSize: size)
+            }
+        }
+        _ = try await call(registry, "show", ["address": "meep://sim/orders"])
+        let (flat, _) = try await call(registry, "describe_view")
+        #expect(flat?["view"] == ["visualization": "Continuum", "view": "flat"])
+
+        views.canDrawCity = true
+        let (shown, _) = try await call(registry, "show", ["address": "meep://sim/orders", "tilt": "low", "heading": -90])
+        #expect(shown?["shown"] == "meep://sim/orders")
+        #expect(views.style == .city && views.tilt == .low && viewer.canvasStage.attitude.heading == -.pi / 2)
+        let view = try #require(shown?["view"])
+        #expect(view["view"] == "city" && view["tilt"] == "low" && view["degreesFromAbove"] == 70 && view["heading"] == 270)
+        settle()
+        #expect(viewer.canvasStage.currentCamera == viewer.canvasStage.settledCamera && viewer.canvasStage.level == .pipeline)
+        let (described, _) = try await call(registry, "describe_view")
+        #expect(described?["view"] == view)
+        #expect(described?["canvas"]?["tiles"]?.array?.allSatisfy { $0["onScreen"] == true } == true)
+        #expect(SidebarPrompt.context(viewer).contains("in the City view, tilt: low, turned to face 270°."))
+
+        // Without an address, the canvas stays about the same thing.
+        let (turned, _) = try await call(registry, "show", ["tilt": "with the zoom", "heading": 0])
+        #expect(turned?["shown"] == nil && turned?["view"]?["tilt"] == "with the zoom" && turned?["view"]?["heading"] == 0)
+        #expect(viewer.selection == MeepAddress("meep://sim/orders"))
+        let (back, _) = try await call(registry, "show", ["view": "flat"])
+        #expect(back?["view"] == flat?["view"])
+        settle()
+        #expect(viewer.canvasStage.currentCamera.isFlat && !SidebarPrompt.context(viewer).contains("City"))
+    }
+
+    @Test func aViewThatCantBeShownIsRefusedAndLeftAlone() async throws {
+        let viewer = try await TestViewer()
+        defer { viewer.stop() }
+        let registry = ContinuumTools.registry(for: viewer), views = viewer.views
+        for (arguments, why) in [
+            ([:], "Give an address"), (["view": "flat", "tilt": "low"], "always seen from straight above"),
+            (["tilt": "steep"], "with the zoom, from above, tilted, low"), (["heading": "north"], "degrees"), (["view": "isometric"], "flat, city"),
+            (["address": "meep://sim/nothing", "view": "city"], "nothing"),
+        ] as [(JSONValue, String)] {
+            let (_, result) = try await call(registry, "show", arguments)
+            guard case .text(let text)? = result.content.first else { throw CancellationError() }
+            #expect(result.isError && text.contains(why), "\(text)")
+            #expect(views.style == .flat && viewer.selection == nil)
+        }
+        // As the canvas does when the City view's renderer can't be made.
+        Task {
+            while views.style != .city { try await Task.sleep(for: .milliseconds(10)) }
+            views.style = .flat
+            views.cityProblem = "The City view can't be drawn on this Mac."
+        }
+        let (_, failed) = try await call(registry, "show", ["view": "city"])
+        #expect(failed.isError && failed.content.first == .text("The City view can't be drawn on this Mac."))
+        #expect(try await call(registry, "describe_view").0?["view"]?["problem"] == "The City view can't be drawn on this Mac.")
+    }
+
+    /// Another visualisation joins the choices once the app has one, and isn't offered before.
+    @Test func visualisationsAreOfferedOnceThereAreSeveral() async throws {
+        let viewer = try await TestViewer()
+        defer { viewer.stop() }
+        func offered() -> JSONValue? { ContinuumTools.registry(for: viewer).tool("show")?.inputSchema["properties"]?["visualization"]?["enum"] }
+        #expect(offered() == nil)
+        let other = OtherVisualization()
+        viewer.views.register(other)
+        #expect(offered() == ["Continuum", "Other"])
+        viewer.select(MeepAddress("meep://sim/orders"))
+        let (shown, _) = try await call(ContinuumTools.registry(for: viewer), "show", ["visualization": "other"])
+        #expect(shown?["view"]?["visualization"] == "Other" && viewer.views.showing === other)
+        #expect(other.viewFocus.address == MeepAddress("meep://sim/orders"))
     }
 
     @Test func zoomedOutTheViewIsTheMeshOrAHost() async throws {

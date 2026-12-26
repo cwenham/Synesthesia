@@ -79,6 +79,11 @@ public final class ContinuumStage {
     @ObservationIgnored public var onFocus: ((MeepAddress?) -> Void)?
     /// A plate clicked, for the app to select.
     @ObservationIgnored public var onSelect: ((MeepAddress) -> Void)?
+    /// Whether it's showing. While it is, each frame says what's on screen (``MeepPipeline/shownAs``), which is what the
+    /// hosts are asked for.
+    @ObservationIgnored public private(set) var isActive = true
+    /// The focus it was last given by ``show(_:animated:)-(ViewFocus,_)``, to hand back whole while it's still about that.
+    @ObservationIgnored private var givenFocus: ViewFocus?
     /// What's selected, drawn lit: a host or a pipeline.
     @ObservationIgnored public var selected: MeepAddress?
 
@@ -109,7 +114,10 @@ public final class ContinuumStage {
     @ObservationIgnored var drawnFlows: [(id: String, wire: StageWire)] = []
     @ObservationIgnored var drawnEndpoints: [(id: String, frame: CGRect)] = []
 
+    /// Which way the camera looks, which eases in its own time.
+    private var attitudeEasing = AttitudeEasing()
     @ObservationIgnored var camera = Camera(scale: 0.1)
+    /// Where the camera is going and how close.
     @ObservationIgnored var cameraEasing: Easing<Camera>?
     @ObservationIgnored var viewSize: CGSize = .zero
     @ObservationIgnored var time: Double = 0
@@ -152,7 +160,11 @@ public final class ContinuumStage {
     public func stage(for pipeline: MeepPipeline) -> PipelineStage {
         if let stage = stages[pipeline.id], stage.pipeline === pipeline { return stage }
         let stage = PipelineStage(pipeline: pipeline, host: continuum.host(pipeline.host))
-        stage.cameraMover = { [weak self] target in self?.ease(to: target) }
+        // The pipeline says where to look and how closely; the tilt stays the Continuum's.
+        stage.cameraMover = { [weak self] target in
+            guard let self else { return }
+            ease(to: destination.moved(to: target.center, scale: target.scale))
+        }
         if viewSize.width > 0 { stage.share(camera, viewSize: viewSize) }
         stages[pipeline.id] = stage
         signature = ""
@@ -165,19 +177,14 @@ public final class ContinuumStage {
         return stage(for: pipeline)
     }
 
-    /// The pipeline drawn in full under `point`, in view points, if its tiles are showing.
+    /// The pipeline drawn in full under `point`, in view points, if its tiles are showing: the one whose tile or wire is
+    /// there, which when tilted may stand in front of another's district, or else the one whose district is.
     public func pipelineStage(at point: CGPoint) -> PipelineStage? {
-        guard tilesReachable else { return nil }
-        let world = camera.worldPoint(point, in: viewSize)
-        for host in continuum.hosts.reversed() {
-            for pipeline in host.pipelines.reversed() {
-                guard let frame = districtPlaces[pipeline.id]?.at(time), frame.contains(world) else { continue }
-                let stage = stage(for: pipeline)
-                stage.share(camera, viewSize: viewSize)
-                return stage
-            }
-        }
-        return nil
+        let ray = camera.ray(through: point, in: viewSize), sight = sight
+        guard let pipeline = inside(along: ray, sight: sight)?.pipeline ?? district(along: ray, sight: sight, reachable: true) else { return nil }
+        let stage = stage(for: pipeline)
+        stage.share(camera, viewSize: viewSize)
+        return stage
     }
 
     // MARK: Each frame
@@ -222,6 +229,7 @@ public final class ContinuumStage {
             camera = easing.value(at: time)
             if easing.isDone(at: time) { cameraEasing = nil }
         }
+        camera = looking(camera)
         settleIfStill()
         followBoundaryLevel()
 
@@ -233,14 +241,12 @@ public final class ContinuumStage {
         snapshot.starOpacity = starOpacity
         snapshot.starSpeed = starSpeed
         let look = theme.continuum
-        let scale = camera.scale
-        let screen = CGRect(origin: camera.worldPoint(.zero, in: size), size: CGSize(width: size.width / scale, height: size.height / scale))
+        let sight = sight
         // Hosts too small to read on screen become nodes of the mesh, fading across a range of zooms, all together so
         // the mesh is drawn one way at a time.
         let plate = plateness
-        let tilesShown = scale >= look.tilesFrom && plate > 0.99
         var nodeLabels: [NodeLabel] = []
-        addContinuumRegion(opacity: plate, into: &snapshot)
+        addContinuumRegion(opacity: plate, sight: sight, into: &snapshot)
 
         for host in continuum.hosts {
             guard let hostFrame = hostPlaces[host.name]?.at(time) else { continue }
@@ -254,30 +260,32 @@ public final class ContinuumStage {
                     strokeWidth: 1.6, isDashed: !reachable, isHovered: hovered == .host(host.name),
                     isSelected: selected == address
                 ))
-                addHostHeader(host, frame: hostFrame, opacity: plate, into: &snapshot)
+                addHostHeader(host, frame: hostFrame, opacity: plate, sight: sight, into: &snapshot)
             }
             if plate < 1 {
-                nodeLabels += addNode(host, frame: hostFrame, opacity: 1 - plate, into: &snapshot)
+                if let label = addNode(host, frame: hostFrame, opacity: 1 - plate, sight: sight, into: &snapshot) { nodeLabels.append(label) }
             }
 
             for pipeline in host.pipelines {
                 guard let frame = districtPlaces[pipeline.id]?.at(time) else { continue }
-                let onScreen = frame.intersects(screen) && plate > 0.05
+                let onScreen = sight.sees(frame) && plate > 0.05
+                let tilesShown = showsTiles(in: frame, sight: sight)
                 let detail: SubscriptionPlanner.Detail = !onScreen ? .listed
                     : level == .pipeline && focus == pipeline.address ? .full : tilesShown ? .modules : .totals
-                if pipeline.shownAs != detail { pipeline.shownAs = detail }
+                if isActive, pipeline.shownAs != detail { pipeline.shownAs = detail }
                 // Its flows: every second with its tiles showing, every 2 s as a district, every 5 s inside a node.
-                let nodeOnScreen = plate < 0.5 && hostFrame.insetBy(dx: -hostFrame.width, dy: -hostFrame.height).intersects(screen)
+                let besideNode = hostFrame.insetBy(dx: -hostFrame.width, dy: -hostFrame.height)
+                let nodeOnScreen = plate < 0.5 && sight.sees(besideNode)
                 let flows: SubscriptionPlanner.FlowDetail = plate < 0.5 ? (nodeOnScreen ? .far : .none) : onScreen ? (tilesShown ? .close : .near) : .none
-                if pipeline.flowsShownAs != flows { pipeline.flowsShownAs = flows }
+                if isActive, pipeline.flowsShownAs != flows { pipeline.flowsShownAs = flows }
                 guard onScreen else { continue }
-                addDistrict(pipeline, host: host, frame: frame, opacity: plate, tiles: tilesShown, into: &snapshot)
+                addDistrict(pipeline, host: host, frame: frame, opacity: plate, tiles: tilesShown, sight: sight, into: &snapshot)
             }
         }
         drawnFlows = []
-        addGroupLines(plate: plate, screen: screen, into: &snapshot)
-        addFlows(plate: plate, tiles: tilesShown, screen: screen, elapsed: elapsed, into: &snapshot)
-        let endpointLabels = addBoundary(plate: plate, screen: screen, elapsed: elapsed, into: &snapshot)
+        addGroupLines(plate: plate, sight: sight, into: &snapshot)
+        addFlows(plate: plate, sight: sight, elapsed: elapsed, into: &snapshot)
+        let endpointLabels = addBoundary(plate: plate, sight: sight, elapsed: elapsed, into: &snapshot)
         placeNodeLabels(nodeLabels + endpointLabels, into: &snapshot)
         return snapshot
     }
@@ -328,10 +336,23 @@ public final class ContinuumStage {
         }
     }
 
-    /// Whether tiles and wires are big enough to point at: drawn from further out, but too small to aim at there, so
-    /// the pointer finds their pipeline's plate instead.
-    private var tilesReachable: Bool {
-        camera.scale >= max(theme.continuum.tilesFrom, 0.3) && plateness > 0.99
+    /// What the camera sees now, and how large. What stands just below the view may reach into it.
+    var sight: Sight { Sight(camera, in: viewSize, standing: theme.city.tallest) }
+
+    /// Whether a pipeline is drawn as its tiles, rather than as a plate with blocks on it.
+    public func showsTiles(_ pipeline: MeepPipeline) -> Bool {
+        districtPlaces[pipeline.id].map { showsTiles(in: $0.at(time), sight: sight) } ?? false
+    }
+
+    /// The same for the district at `frame`: tilted, near ones show their tiles while far ones don't.
+    func showsTiles(in frame: CGRect, sight: Sight) -> Bool {
+        sight.scale(of: frame) >= theme.continuum.tilesFrom && plateness > 0.99
+    }
+
+    /// Whether tiles and wires at a point on the ground are big enough to point at: drawn from further out, but too small
+    /// to aim at there, so the pointer finds their pipeline's plate instead.
+    private func isReachable(at ground: CGPoint, sight: Sight) -> Bool {
+        (sight.scale(at: ground) ?? 0) >= max(theme.continuum.tilesFrom, 0.3) && plateness > 0.99
     }
 
     /// Whether hosts are drawn as nodes of the mesh, being too small on screen to show their pipelines.
@@ -359,95 +380,89 @@ public final class ContinuumStage {
         if !field.isOn, starOpacity < 0.002 { starOpacity = 0 }
     }
 
-    /// Text that keeps its size on screen, as world units at the current zoom.
-    func worldFont(_ font: StageFont) -> StageFont {
-        StageFont(size: font.size / camera.scale, weight: font.weight, monospacedDigits: font.monospacedDigits)
-    }
-
-    /// `text` cut short to fit `width` world units in `font`, measured at its size in points, so the cut is cached.
+    /// `text` cut short to fit `width` view points in `font`.
     private func fitted(_ text: String, _ font: StageFont, width: CGFloat) -> String? {
-        let points = width * camera.scale
-        guard points > 24 else { return nil }
-        return TextShaper.shared.truncated(text, font: font, width: points)
+        guard width > 24 else { return nil }
+        return TextShaper.shared.truncated(text, font: font, width: width)
     }
 
     /// A host's name, roll-up and meters, just above its plate's top left, keeping their size on screen, so they never
     /// cover its pipelines.
-    private func addHostHeader(_ host: MeepHost, frame: CGRect, opacity: Float, into snapshot: inout StageSnapshot) {
+    private func addHostHeader(_ host: MeepHost, frame: CGRect, opacity: Float, sight: Sight, into snapshot: inout StageSnapshot) {
         let look = theme.continuum
-        let scale = camera.scale
-        let left = frame.minX + 6 / scale
-        let width = frame.width - 12 / scale
-        let titleFont = worldFont(look.hostTitleFont)
-        let detailFont = worldFont(look.detailFont)
-        let meterTop = frame.minY - 14 / scale
-        guard let title = fitted("\(host.title)  ·  \(host.kind.summary)", look.hostTitleFont, width: width) else { return }
+        let viewed = ViewedRect(frame, heading: camera.heading), corner = viewed.corner
+        guard let scale = sight.scale(at: corner) else { return }
+        let left = corner.x + 6 / scale
+        let width = viewed.width - 12 / scale
+        let titleFont = look.hostTitleFont.drawn(at: scale)
+        let detailFont = look.detailFont.drawn(at: scale)
+        let meterTop = corner.y - 14 / scale
+        guard let title = fitted("\(host.title)  ·  \(host.kind.summary)", look.hostTitleFont, width: width * scale) else { return }
         let color = (host.isReachable ? theme.colors.title : theme.colors.detail).with(alpha: opacity)
-        snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: meterTop - 25 / scale), font: titleFont, color: color))
-        if let line = fitted(HostSummary(host, in: group(of: host)).line, look.detailFont, width: width) {
-            snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: meterTop - 8 / scale), font: detailFont,
+        snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: meterTop - 25 / scale), of: corner, font: titleFont, color: color))
+        if let line = fitted(HostSummary(host, in: group(of: host)).line, look.detailFont, width: width * scale) {
+            snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: meterTop - 8 / scale), of: corner, font: detailFont,
                                             color: theme.colors.detail.with(alpha: opacity)))
         }
         // Meters: the cores its pipelines keep busy, and its connection against its budget.
         let meterWidth = min(width / 2 - 8 / scale, 220 / scale)
         if let headroom = host.headroom {
-            addMeter(id: "cpu:\(host.name)", at: CGPoint(x: left, y: meterTop), width: meterWidth, share: 1 - headroom.spare,
+            addMeter(id: "cpu:\(host.name)", in: CGRect(x: left, y: meterTop, width: meterWidth, height: 5 / scale), of: corner, share: 1 - headroom.spare,
                      color: look.heat(1 - headroom.spare), opacity: opacity, into: &snapshot)
         }
         if let budget = host.budget, host.traffic.subscribed {
-            addMeter(id: "budget:\(host.name)", at: CGPoint(x: left + meterWidth + 14 / scale, y: meterTop), width: meterWidth,
+            addMeter(id: "budget:\(host.name)", in: CGRect(x: left + meterWidth + 14 / scale, y: meterTop, width: meterWidth, height: 5 / scale), of: corner,
                      share: host.traffic.bandwidth / budget, color: theme.roles.inlet.color, opacity: opacity, into: &snapshot)
         }
     }
 
-    private func addMeter(id: String, at origin: CGPoint, width: CGFloat, share: Double, color: StageColor, opacity: Float, into snapshot: inout StageSnapshot) {
+    /// A meter that's part of a label of `anchor`, and turns to face the camera with it.
+    private func addMeter(id: String, in track: CGRect, of anchor: CGPoint, share: Double, color: StageColor, opacity: Float, into snapshot: inout StageSnapshot) {
         let look = theme.continuum
-        let height = 5 / camera.scale
-        let track = CGRect(x: origin.x, y: origin.y, width: width, height: height)
+        let height = track.height
         snapshot.regions.append(StageRegion(id: id + ".track", frame: track, cornerRadius: height / 2, fill: look.meterTrack.with(alpha: opacity),
-                                            stroke: .zero, strokeWidth: 0))
-        let filled = CGFloat(min(max(share, 0), 1)) * width
+                                            stroke: .zero, strokeWidth: 0, anchor: anchor))
+        let filled = CGFloat(min(max(share, 0), 1)) * track.width
         guard filled > 0 else { return }
-        snapshot.regions.append(StageRegion(id: id, frame: CGRect(x: origin.x, y: origin.y, width: max(filled, height), height: height),
-                                            cornerRadius: height / 2, fill: color.with(alpha: opacity), stroke: .zero, strokeWidth: 0))
+        snapshot.regions.append(StageRegion(id: id, frame: CGRect(x: track.minX, y: track.minY, width: max(filled, height), height: height),
+                                            cornerRadius: height / 2, fill: color.with(alpha: opacity), stroke: .zero, strokeWidth: 0, anchor: anchor))
     }
 
     /// A host as a node of the mesh: a disc whose colour is how busy its cores are, with its name and rate below,
-    /// returned to be placed once every node is drawn.
-    private func addNode(_ host: MeepHost, frame: CGRect, opacity: Float, into snapshot: inout StageSnapshot) -> [NodeLabel] {
+    /// returned to be placed once every node is drawn. Nothing for one that's out of the camera's sight.
+    private func addNode(_ host: MeepHost, frame: CGRect, opacity: Float, sight: Sight, into snapshot: inout StageSnapshot) -> NodeLabel? {
         let look = theme.continuum
-        let scale = camera.scale
-        let radius = look.nodeSize / 2 / scale
         let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard let scale = sight.scale(at: center) else { return nil }
+        let radius = look.nodeSize / 2 / scale
+        let disc = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
         let busy = 1 - (host.headroom?.spare ?? 1)
         let color = host.isReachable ? look.heat(busy) : look.unreachable
         snapshot.regions.append(StageRegion(
-            id: "node:\(host.name)", frame: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2),
+            id: "node:\(host.name)", frame: disc,
             cornerRadius: radius, fill: look.hostFill.mixed(with: color, by: 0.25).with(alpha: opacity), stroke: color.with(alpha: opacity),
             strokeWidth: 2, isDashed: !host.isReachable, isHovered: hovered == .host(host.name), isSelected: selected == host.address,
             glow: host.isReachable ? Float(min(host.intake / 2000, 1)) * 0.5 : 0
         ))
-        addLeaderRing(host, node: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2), opacity: opacity, into: &snapshot)
+        addLeaderRing(host, node: disc, gap: theme.groups.ringGap / scale, opacity: opacity, into: &snapshot)
         let titleWidth = TextShaper.shared.width(of: host.title, font: look.hostTitleFont) / scale
         let line = HostSummary(host, in: group(of: host)).short
         let lineWidth = TextShaper.shared.width(of: line, font: look.detailFont) / scale
         let texts = [
-            StageText(host.title, at: CGPoint(x: center.x - titleWidth / 2, y: center.y + radius + 22 / scale),
-                      font: worldFont(look.hostTitleFont), color: theme.colors.title.with(alpha: opacity), tile: "node:\(host.name)"),
-            StageText(line, at: CGPoint(x: center.x - lineWidth / 2, y: center.y + radius + 39 / scale),
-                      font: worldFont(look.detailFont), color: theme.colors.detail.with(alpha: opacity), tile: "node:\(host.name)"),
+            StageText(host.title, at: CGPoint(x: center.x - titleWidth / 2, y: center.y + radius + 22 / scale), of: center,
+                      font: look.hostTitleFont.drawn(at: scale), color: theme.colors.title.with(alpha: opacity), tile: "node:\(host.name)"),
+            StageText(line, at: CGPoint(x: center.x - lineWidth / 2, y: center.y + radius + 39 / scale), of: center,
+                      font: look.detailFont.drawn(at: scale), color: theme.colors.detail.with(alpha: opacity), tile: "node:\(host.name)"),
         ]
         let widest = max(titleWidth, lineWidth)
-        let area = camera.viewRect(CGRect(x: center.x - widest / 2, y: center.y + radius + 4 / scale, width: widest, height: 40 / scale), in: viewSize)
-        let node = camera.viewRect(CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2), in: viewSize)
-        return [NodeLabel(texts: texts, area: area, node: node, importance: host.intake + (host.isReachable ? 1 : 0))]
+        let label = CGRect(x: center.x - widest / 2, y: center.y + radius + 4 / scale, width: widest, height: 40 / scale)
+        return NodeLabel(texts: texts, area: sight.area(ofLabel: label, of: center), node: camera.viewRect(disc, in: viewSize), importance: host.intake + (host.isReachable ? 1 : 0))
     }
 
     /// A pipeline as a district on its host: a plate coloured by how busy it is, its name and roll-up at its top, and
     /// on it the pipeline itself, drawn in full when there's room, or its tiles as small blocks when not.
-    private func addDistrict(_ pipeline: MeepPipeline, host: MeepHost, frame: CGRect, opacity: Float, tiles: Bool, into snapshot: inout StageSnapshot) {
+    private func addDistrict(_ pipeline: MeepPipeline, host: MeepHost, frame: CGRect, opacity: Float, tiles: Bool, sight: Sight, into snapshot: inout StageSnapshot) {
         let look = theme.continuum
-        let scale = camera.scale
         let current = host.isReachable && pipeline.state.isLive
         let busiest = pipeline.modules.map(\.load).max() ?? 0
         let heat = look.heat(busiest)
@@ -465,28 +480,37 @@ public final class ContinuumStage {
         // The header keeps its size on screen when zoomed out, and grows with the tiles when zoomed in, so it stays in
         // the room left for it then. Zoomed out, its two lines become one, so it doesn't cover the pipeline's first row;
         // further out still it does, so it has a plate behind it.
-        let textScale = min(scale, 0.9)
-        let left = frame.minX + look.districtPadding * 0.5
-        let width = frame.width - look.districtPadding
-        let top = frame.minY + 10 / textScale
-        let titleFont = StageFont(size: look.titleFont.size / textScale, weight: look.titleFont.weight)
-        let detailFont = StageFont(size: look.detailFont.size / textScale, weight: look.detailFont.weight, monospacedDigits: true)
-        if width * scale > 30 {
+        let viewed = ViewedRect(frame, heading: camera.heading), corner = viewed.corner
+        let width = viewed.width - look.districtPadding
+        if let scale = sight.scale(at: corner), width * scale > 30 {
+            let textScale = min(scale, 0.9)
+            let inset = look.districtPadding * 0.5
+            let top = 10 / textScale
+            let titleFont = StageFont(size: look.titleFont.size / textScale, weight: look.titleFont.weight)
+            let detailFont = StageFont(size: look.detailFont.size / textScale, weight: look.detailFont.weight, monospacedDigits: true)
             let title = TextShaper.shared.truncated(pipeline.name, font: look.titleFont, width: width * textScale)
-            let hasRoom = top + (look.titleFont.size + 21) / textScale <= frame.minY + look.districtTop
+            let hasRoom = top + (look.titleFont.size + 21) / textScale <= look.districtTop
             let beside = hasRoom ? 0 : TextShaper.shared.width(of: title, font: look.titleFont) + 10
             let lineWidth = width * textScale - beside
             let line = lineWidth < 40 ? "" : TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current, standing: standing(of: pipeline)).line, font: look.detailFont, width: lineWidth)
             let bottom = top + (look.titleFont.size + (hasRoom ? 21 : 7)) / textScale
-            if bottom > frame.minY + look.districtHeader {
+            // Seen at a tilt, it stands on the plate at its foot: far enough in that the plate's far edge isn't seen through it,
+            // but never among the pipeline's tiles; and far enough across that the plate's left edge, leaning in as it goes back,
+            // isn't either. What's right of its foot and below it on the page is so in the view.
+            let nearer = max(bottom, min(bottom / max(cos(camera.pitch), 0.01), look.districtTop))
+            let lean = camera.isFlat ? 0 : (camera.viewPoint(corner, in: viewSize).x - camera.viewPoint(viewed.point(across: 0, nearer: nearer), in: viewSize).x) / scale
+            let shift = min(max(lean, 0), nearer)
+            let foot = viewed.point(across: inset + shift, nearer: nearer)
+            func place(_ across: CGFloat, _ down: CGFloat) -> CGPoint { CGPoint(x: foot.x + across, y: foot.y + down - bottom) }
+            if bottom > look.districtHeader {
                 snapshot.labelPlates.append(StageRegion(
-                    id: "header:\(pipeline.id)", frame: CGRect(x: frame.minX + 1 / scale, y: frame.minY + 1 / scale, width: frame.width - 2 / scale, height: bottom - frame.minY),
-                    cornerRadius: look.districtCorner, fill: look.districtFill.with(alpha: 0.8 * opacity), stroke: .zero, strokeWidth: 0
+                    id: "header:\(pipeline.id)", frame: CGRect(origin: place(1 / scale - inset, 1 / scale), size: CGSize(width: viewed.width - shift - 2 / scale, height: bottom)),
+                    cornerRadius: look.districtCorner, fill: look.districtFill.with(alpha: 0.8 * opacity), stroke: .zero, strokeWidth: 0, anchor: foot
                 ))
             }
-            snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: top + look.titleFont.size / textScale), font: titleFont,
+            snapshot.texts.append(StageText(title, at: place(0, top + look.titleFont.size / textScale), of: foot, font: titleFont,
                                             color: (current ? theme.colors.title : theme.colors.detail).with(alpha: opacity)))
-            snapshot.texts.append(StageText(line, at: CGPoint(x: left + beside / textScale, y: top + (look.titleFont.size + (hasRoom ? 15 : 0)) / textScale),
+            snapshot.texts.append(StageText(line, at: place(beside / textScale, top + (look.titleFont.size + (hasRoom ? 15 : 0)) / textScale), of: foot,
                                             font: detailFont, color: theme.colors.detail.with(alpha: opacity)))
         }
 
@@ -502,7 +526,7 @@ public final class ContinuumStage {
             snapshot.overStreams += drawn.overStreams
             snapshot.overParticles += drawn.overParticles
             snapshot.texts += drawn.texts
-        } else if frame.width * scale > 50 {
+        } else if showsBlocks(in: frame, sight: sight) {
             // Too small for tiles: each module a block in its role's colour, as on a map of a city.
             for tile in stage.tileFrames {
                 let module = pipeline.module(tile.key)
@@ -515,6 +539,9 @@ public final class ContinuumStage {
             }
         }
     }
+
+    /// Whether the district at `frame` is wide enough on screen for its modules to show, as blocks or as tiles.
+    func showsBlocks(in frame: CGRect, sight: Sight) -> Bool { frame.width * sight.scale(of: frame) > 50 }
 
     // MARK: Layout
 
@@ -637,6 +664,16 @@ public final class ContinuumStage {
 
     // MARK: Camera
 
+    /// Where the camera is going, or is, looking the way it will there.
+    private var destination: Camera { settled(cameraEasing?.to ?? camera) }
+    public var settledCamera: Camera { destination }
+
+    /// `camera` tilted and turned as the view is now, and as it will be once it has eased to its attitude.
+    private func looking(_ camera: Camera) -> Camera { attitudeEasing.applied(to: camera, at: time, look: theme.city.tilt) }
+    private func settled(_ camera: Camera) -> Camera { attitudeEasing.settled(camera, look: theme.city.tilt) }
+
+    public var attitude: ViewAttitude { attitudeEasing.attitude }
+
     /// The camera now, for tests and overlays.
     public var currentCamera: Camera { camera }
     public var currentViewSize: CGSize { viewSize }
@@ -648,11 +685,10 @@ public final class ContinuumStage {
     }
 
     func fitting(_ rect: CGRect, cap: CGFloat = 1.5, margin: CGFloat = 40) -> Camera {
-        guard rect.width > 0, rect.height > 0, viewSize.width > margin * 2, viewSize.height > margin * 2 else {
-            return Camera(center: CGPoint(x: rect.midX, y: rect.midY), scale: camera.scale)
+        guard viewSize.width > margin * 2, viewSize.height > margin * 2 else {
+            return destination.moved(to: CGPoint(x: rect.midX, y: rect.midY), scale: camera.scale)
         }
-        let scale = min((viewSize.width - margin * 2) / rect.width, (viewSize.height - margin * 2) / rect.height, cap)
-        return Camera(center: CGPoint(x: rect.midX, y: rect.midY), scale: min(max(scale, 0.002), Camera.maximumScale))
+        return destination.fitting(rect, in: viewSize, margin: margin, closest: cap, furthest: 0.002, otherwise: camera.scale, looking: settled)
     }
 
     func ease(to target: Camera) {
@@ -719,11 +755,11 @@ public final class ContinuumStage {
         if focus == nil, level == .boundary { showBoundary() } else { show(focus) }
     }
 
-    /// Scrolling moves the view, as content dragged by `offset` view points.
-    public func pan(by offset: CGVector) {
+    /// Scrolling moves the view, as content dragged by `offset` view points, with the pointer now at `point`, or the middle.
+    public func pan(by offset: CGVector, to point: CGPoint? = nil) {
         cameraEasing = nil
         followsLayout = false
-        camera = camera.panned(by: offset)
+        camera = camera.panned(by: offset, to: point ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
         movedAt = time
     }
 
@@ -741,27 +777,40 @@ public final class ContinuumStage {
         } else if factor < 1 {
             pastClosest = 1
         }
-        camera = zoomed(camera, by: factor, at: point)
+        camera = camera.zoomed(by: factor, at: point, in: viewSize, minimum: minimumScale, looking: looking)
         movedAt = time
+    }
+
+    /// Turning goes round the pointer.
+    public func turn(by angle: CGFloat, at point: CGPoint) {
+        cameraEasing = nil
+        followsLayout = false
+        attitudeEasing.turn(by: angle)
+        camera = camera.turned(by: angle, at: point, in: viewSize)
+        movedAt = time
+    }
+
+    /// Tilts and turns the view about its middle, staying as close. What it shows whole stays whole, though, until the
+    /// person moves the view, so it goes a little further off to tilt.
+    public func take(_ attitude: ViewAttitude, animated: Bool) {
+        guard attitude != self.attitude else { return }
+        attitudeEasing.take(attitude, from: camera, at: time, look: theme.city.tilt, animated: animated)
+        if followsLayout, fitted, viewSize.width > 0, focus?.module == nil, let target = target(for: focus) {
+            if animated { ease(to: target) } else { (cameraEasing, camera) = (nil, target) }
+        }
+        camera = looking(camera)
     }
 
     /// Zooms in or out a step around the middle, eased. Zooming in at the closest zoom opens the selected module's text.
     public func step(zoomingIn: Bool) {
-        let from = cameraEasing?.to ?? camera
+        let from = destination
         if zoomingIn, from.scale >= Camera.maximumScale * 0.999, let stage = focusedStage, let key = stage.tileKeys.first(where: stage.selection.contains) {
             stage.requestText(at: key)
             return
         }
-        ease(to: zoomed(from, by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)))
+        ease(to: from.zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize, minimum: minimumScale))
         followsLayout = false
         movedAt = time + 0.9
-    }
-
-    private func zoomed(_ camera: Camera, by factor: CGFloat, at anchor: CGPoint) -> Camera {
-        let fixed = camera.worldPoint(anchor, in: viewSize)
-        let scale = min(max(camera.scale * factor, minimumScale), Camera.maximumScale)
-        let center = CGPoint(x: fixed.x - (anchor.x - viewSize.width / 2) / scale, y: fixed.y - (anchor.y - viewSize.height / 2) / scale)
-        return Camera(center: center, scale: scale)
     }
 
     // MARK: Focus
@@ -788,20 +837,22 @@ public final class ContinuumStage {
     func focusNow() -> MeepAddress? {
         let scale = camera.scale
         let center = camera.center
-        let width = viewSize.width
+        // How much of the view something fills, the way it fills most.
+        func share(_ frame: CGRect) -> CGFloat {
+            let shown = camera.viewRect(frame, in: viewSize)
+            return max(shown.width / viewSize.width, shown.height / max(viewSize.height, 1))
+        }
         if scale >= theme.continuum.tilesFrom * 2 {
             for host in continuum.hosts {
                 for pipeline in host.pipelines {
                     guard let frame = districtPlaces[pipeline.id]?.frame, frame.insetBy(dx: -40, dy: -40).contains(center) else { continue }
-                    let share = max(frame.width * scale / width, frame.height * scale / max(viewSize.height, 1))
-                    if share >= (focus == pipeline.address ? 0.3 : 0.45) { return pipeline.address }
+                    if share(frame) >= (focus == pipeline.address ? 0.3 : 0.45) { return pipeline.address }
                 }
             }
         }
         for host in continuum.hosts {
             guard let frame = hostPlaces[host.name]?.frame, frame.contains(center) else { continue }
-            let share = max(frame.width * scale / width, frame.height * scale / max(viewSize.height, 1))
-            if share >= (focus?.host == host.name ? 0.3 : 0.45) { return host.address }
+            if share(frame) >= (focus?.host == host.name ? 0.3 : 0.45) { return host.address }
         }
         return nil
     }
@@ -811,36 +862,63 @@ public final class ContinuumStage {
     /// What's at `point`, in view points: an endpoint on the boundary; a pipeline's tile or wire when it's drawn in
     /// full; a flow; else a pipeline's plate, else a host.
     public func hit(at point: CGPoint) -> ContinuumHit? {
-        if let id = endpoint(at: point) { return .endpoint(id) }
-        let under = plateHit(at: point)
-        if case .inside? = under { return under }
-        if let id = flow(at: point) { return .flow(id) }
-        return under
+        hit(along: camera.ray(through: point, in: viewSize))
     }
 
-    private func plateHit(at point: CGPoint) -> ContinuumHit? {
-        let world = camera.worldPoint(point, in: viewSize)
-        let look = theme.continuum
+    /// The same along a line of sight. Tilted, a tile that stands in front of something further off is met first.
+    public func hit(along ray: StageRay) -> ContinuumHit? {
+        let sight = sight
+        if let ground = ray.point(), let id = endpoint(at: ground, sight: sight) { return .endpoint(id) }
+        if let inside = inside(along: ray, sight: sight) { return .inside(inside.pipeline.address, inside.hit) }
+        if let id = flow(at: camera.viewPoint(along: ray, in: viewSize), sight: sight) { return .flow(id) }
+        return plate(along: ray, sight: sight)
+    }
+
+    /// A tile or wire of a pipeline drawn in full that a line of sight meets, and the pipeline.
+    private struct Inside {
+        var pipeline: MeepPipeline
+        var hit: StageHit
+        var distance: Double
+    }
+
+    /// The nearest tile or wire along a line of sight, of all the pipelines it passes over low enough to meet one.
+    private func inside(along ray: StageRay, sight: Sight) -> Inside? {
+        guard plateness > 0.99, let low = ray.reach(upTo: Double(theme.city.tallest)) else { return nil }
+        let passed = CGRect(around: [ray.ground(under: low.lowerBound), ray.ground(under: low.upperBound)])
+        var nearest: Inside?
         for host in continuum.hosts.reversed() {
-            guard let hostFrame = hostPlaces[host.name]?.at(time) else { continue }
-            let plate = plateness > 0.5
-            if !plate {
-                let radius = look.nodeSize / 2 / camera.scale
-                if hypot(world.x - hostFrame.midX, world.y - hostFrame.midY) <= radius + 4 / camera.scale { return .host(host.name) }
-                continue
-            }
             for pipeline in host.pipelines.reversed() {
-                guard let frame = districtPlaces[pipeline.id]?.at(time), frame.contains(world) else { continue }
-                if tilesReachable {
-                    let stage = stage(for: pipeline)
-                    stage.share(camera, viewSize: viewSize)
-                    if let inside = stage.hit(at: point) { return .inside(pipeline.address, inside) }
-                }
-                return .pipeline(pipeline.address)
+                guard let frame = districtPlaces[pipeline.id]?.at(time), frame.intersects(passed), showsTiles(in: frame, sight: sight) else { continue }
+                let stage = stage(for: pipeline)
+                stage.share(camera, viewSize: viewSize)
+                guard let met = stage.meeting(ray), met.distance < nearest?.distance ?? .infinity,
+                      isReachable(at: ray.ground(under: met.distance), sight: sight) else { continue }
+                nearest = Inside(pipeline: pipeline, hit: met.hit, distance: met.distance)
             }
-            if hostFrame.contains(world) { return .host(host.name) }
+        }
+        return nearest
+    }
+
+    /// The pipeline whose district a line of sight comes down on; if `reachable`, only where its tiles can be pointed at.
+    private func district(along ray: StageRay, sight: Sight, reachable: Bool = false) -> MeepPipeline? {
+        guard let ground = ray.point(), !reachable || isReachable(at: ground, sight: sight) else { return nil }
+        for host in continuum.hosts.reversed() {
+            if let pipeline = host.pipelines.last(where: { districtPlaces[$0.id]?.at(time).contains(ground) == true }) { return pipeline }
         }
         return nil
+    }
+
+    /// The pipeline's plate a line of sight comes down on, or the host's, or its node.
+    private func plate(along ray: StageRay, sight: Sight) -> ContinuumHit? {
+        guard let ground = ray.point() else { return nil }
+        if plateness > 0.5 {
+            if let pipeline = district(along: ray, sight: sight) { return .pipeline(pipeline.address) }
+            return continuum.hosts.last { hostPlaces[$0.name]?.at(time).contains(ground) == true }.map { .host($0.name) }
+        }
+        return continuum.hosts.last { host in
+            guard let node = hostPlaces[host.name]?.at(time), let scale = sight.scale(at: CGPoint(x: node.midX, y: node.midY)) else { return false }
+            return hypot(ground.x - node.midX, ground.y - node.midY) <= (theme.continuum.nodeSize / 2 + 4) / scale
+        }.map { .host($0.name) }
     }
 
     public func hover(at point: CGPoint?) {
@@ -904,7 +982,7 @@ public final class ContinuumStage {
     /// Hosts, pipelines, and the tiles and wires of those drawn in full, and the boundary's endpoints, for VoiceOver.
     public func accessibilityItems() -> [StageAccessibilityItem] {
         var items: [StageAccessibilityItem] = []
-        let screen = CGRect(origin: .zero, size: viewSize)
+        let screen = CGRect(origin: .zero, size: viewSize), sight = sight
         for (id, frame) in endpointsOnScreen where frame.intersects(screen) {
             guard let endpoint = flowMap.boundary.first(where: { $0.id == id }) else { continue }
             items.append(StageAccessibilityItem(hit: .tile("endpoint:\(id)"), label: "Outside: \(endpoint.name), \(Self.ratesLine(endpoint))", frame: frame))
@@ -919,10 +997,51 @@ public final class ContinuumStage {
                 let rect = camera.viewRect(district, in: viewSize)
                 guard rect.intersects(screen) else { continue }
                 items.append(StageAccessibilityItem(hit: .tile("pipeline:\(pipeline.id)"), label: "Pipeline \(pipeline.name): \(PipelineSummaryLine(pipeline, current: host.isReachable && pipeline.state.isLive, standing: standing(of: pipeline)).line)", frame: rect))
-                if camera.scale >= theme.continuum.tilesFrom { items += stage(for: pipeline).accessibilityItems() }
+                if sight.scale(of: district) >= theme.continuum.tilesFrom { items += stage(for: pipeline).accessibilityItems() }
             }
         }
         return items
+    }
+}
+
+// MARK: As a visualisation
+
+extension ContinuumStage: TileEditing {
+    public var name: String { "Continuum" }
+    public var title: String { "The Continuum: hosts and their pipelines" }
+
+    /// The mesh, a host or a pipeline, or the module selected in it if it's the only one. It draws neither messages nor
+    /// what they hold as things to be about, so those of the focus it was given are kept, while it's about the same thing.
+    public var viewFocus: ViewFocus {
+        var address = focus
+        if let focus, let stage = focusedStage, stage.selection.count == 1, let key = stage.selection.first { address = focus.module(key) }
+        if let givenFocus, givenFocus.address == address { return givenFocus }
+        return ViewFocus(address)
+    }
+
+    public func show(_ focus: ViewFocus, animated: Bool) {
+        givenFocus = focus
+        show(focus.address, animated: animated)
+    }
+
+    public func activate() {
+        isActive = true
+    }
+
+    public func deactivate() {
+        isActive = false
+        hover(at: nil)
+        for pipeline in continuum.hosts.flatMap(\.pipelines) {
+            pipeline.shownAs = .listed
+            pipeline.flowsShownAs = .none
+        }
+    }
+
+    public var pipelineStages: [PipelineStage] { Array(stages.values) }
+
+    public func pressTile(at point: CGPoint) -> PressedTile? {
+        guard case .inside(_, .tile(let key))? = hit(at: point), let stage = dropStage(at: point) else { return nil }
+        return PressedTile(key: key, stage: stage)
     }
 }
 

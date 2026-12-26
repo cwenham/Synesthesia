@@ -315,7 +315,7 @@ struct ContinuumDetail: View {
         GeometryReader { geometry in
             let widest = max(Self.minimumTextWidth, geometry.size.width - Self.minimumCanvasWidth)
             HStack(spacing: 0) {
-                ContinuumCanvas(canvas: workspace.canvas)
+                ContinuumCanvas(views: workspace.views, canvas: workspace.canvas)
                     .frame(minWidth: Self.minimumCanvasWidth)
                 if workspace.showsText, let pipeline, let editor {
                     PaneEdge(width: $textWidth, range: Self.minimumTextWidth...widest, usual: Self.usualTextWidth)

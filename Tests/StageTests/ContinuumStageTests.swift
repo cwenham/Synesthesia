@@ -157,6 +157,140 @@ struct ContinuumStageTests {
         #expect(focused.last == .some(MeepAddress(host: "east", pipeline: "orders")))
     }
 
+    /// Tilted, as only the City view does, the camera keeps its tilt wherever it's sent, and the pointer still finds
+    /// what's drawn under it.
+    @Test func tiltedTheViewStillGoesWhereItsSent() async throws {
+        let (continuum, sessions) = try await mesh()
+        defer { sessions.forEach { $0.stop() } }
+        let canvas = ContinuumStage(continuum: continuum)
+        var time = 1.0
+        run(canvas, from: &time, for: 0.1)
+        canvas.take(ViewAttitude(tilt: .held(0.9), heading: 0.3), animated: false)
+        let orders = MeepAddress(host: "east", pipeline: "orders")
+        canvas.show(orders)
+        run(canvas, from: &time, for: 1.2)
+        #expect(canvas.currentCamera.pitch == 0.9 && abs(canvas.currentCamera.heading - 0.3) < 1e-9)
+        let shown = canvas.currentCamera.viewRect(try #require(canvas.frame(of: orders)), in: size)
+        #expect(CGRect(origin: .zero, size: size).contains(shown), "the whole pipeline is in view: \(shown)")
+
+        // Close enough for tiles to be pointed at.
+        canvas.focusedStage?.show("m3")
+        run(canvas, from: &time, for: 1.2)
+        #expect(canvas.currentCamera.pitch == 0.9)
+        let camera = canvas.currentCamera
+        var found: [String] = []
+        for tile in try #require(canvas.focusedStage).tileFrames {
+            // The middle of its face on the ground, which isn't the middle of its box in a tilted view.
+            let seen = camera.viewPoint(CGPoint(x: tile.frame.midX, y: tile.frame.midY), in: size)
+            guard CGRect(origin: .zero, size: size).contains(seen) else { continue }
+            #expect(canvas.hit(at: seen) == .inside(orders, .tile(tile.key)), "\(tile.key) at \(seen)")
+            found.append(tile.key)
+        }
+        #expect(found.contains("m3") && found.count > 1)
+        canvas.step(zoomingIn: false)
+        run(canvas, from: &time, for: 1.2)
+        #expect(canvas.currentCamera.pitch == 0.9)
+    }
+
+    // MARK: As a visualisation
+
+    @Test func outOfSightItAsksTheHostsForNothing() async throws {
+        let (continuum, sessions) = try await mesh()
+        defer { sessions.forEach { $0.stop() } }
+        let canvas = ContinuumStage(continuum: continuum)
+        var time = 1.0
+        run(canvas, from: &time, for: 0.1)
+        let pipelines = continuum.hosts.flatMap(\.pipelines)
+        canvas.show(MeepAddress(host: "east", pipeline: "orders"), animated: false)
+        run(canvas, from: &time, for: 0.2)
+        #expect(pipelines.contains { $0.shownAs == .full } && pipelines.contains { $0.flowsShownAs != .none })
+
+        canvas.deactivate()
+        #expect(pipelines.allSatisfy { $0.shownAs == .listed && $0.flowsShownAs == .none })
+        // Drawing it, as for the face that turns away in a flip, asks for nothing either.
+        run(canvas, from: &time, for: 0.2)
+        #expect(pipelines.allSatisfy { $0.shownAs == .listed && $0.flowsShownAs == .none })
+
+        canvas.activate()
+        run(canvas, from: &time, for: 0.1)
+        #expect(pipelines.contains { $0.shownAs == .full })
+    }
+
+    @Test func theFocusGoesInAndComesOutWhole() async throws {
+        let (continuum, sessions) = try await mesh()
+        defer { sessions.forEach { $0.stop() } }
+        let canvas = ContinuumStage(continuum: continuum)
+        var time = 1.0
+        run(canvas, from: &time, for: 0.1)
+        #expect(canvas.viewFocus == ViewFocus())
+
+        let orders = MeepAddress(host: "east", pipeline: "orders")
+        let given = ViewFocus(orders.module("m3"), message: .init(probe: UUID(), id: "42"), path: ["lines", "0", "price"])
+        canvas.show(given, animated: false)
+        run(canvas, from: &time, for: 0.2)
+        #expect(canvas.focus == orders)
+        #expect(canvas.viewFocus == given, "a message it can't show is handed back as it came")
+
+        canvas.focusedStage?.select(["m2"], reveal: false)
+        #expect(canvas.viewFocus == ViewFocus(orders.module("m2")), "about something else, the message goes")
+        canvas.focusedStage?.select([], reveal: false)
+        #expect(canvas.viewFocus == ViewFocus(orders))
+    }
+
+    /// Takes down the edits the canvas's gestures ask for.
+    private final class Edits: StageEditing {
+        var made: [String] = []
+        func probe(_ target: Probe.Target) {}
+        func compose(into key: String) {}
+        func delete(_ keys: Set<String>, branch: Bool) {}
+        func move(_ key: String, under target: String?) { made.append("\(key) under \(target ?? "nothing")") }
+        func drop(_ payload: String, on hit: StageHit?) -> Bool {
+            made.append("\(payload) on \(hit.map { "\($0)" } ?? "nothing")")
+            return true
+        }
+        var undoManager: UndoManager? { nil }
+    }
+
+    @Test func tilesAreHeldMovedAndDroppedOnThroughTheProtocol() async throws {
+        let (continuum, sessions) = try await mesh()
+        defer { sessions.forEach { $0.stop() } }
+        let canvas = ContinuumStage(continuum: continuum)
+        let tiles: any TileEditing = canvas
+        var time = 1.0
+        run(canvas, from: &time, for: 0.1)
+        canvas.show(MeepAddress(host: "east", pipeline: "orders"), animated: false)
+        run(canvas, from: &time, for: 0.2)
+        let stage = try #require(tiles.focusedStage)
+        func middle(of key: String) throws -> CGPoint {
+            let frame = try #require(stage.viewFrame(of: key))
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        let keys = stage.tileKeys
+        let pair = try #require(keys.lazy.flatMap { key in keys.map { (key, $0) } }.first { stage.canMove($0.0, under: $0.1) })
+        #expect(try tiles.pressTile(at: middle(of: pair.0)) == nil, "nothing to edit with yet")
+        #expect(try !tiles.lightDrop(at: middle(of: pair.1)))
+
+        let edits = Edits()
+        stage.editing = edits
+        #expect(tiles.pressTile(at: CGPoint(x: 1, y: 1)) == nil)
+        let pressed = try #require(try tiles.pressTile(at: middle(of: pair.0)))
+        #expect(pressed.key == pair.0 && pressed.stage === stage)
+        try pressed.drag(to: middle(of: pair.1))
+        #expect(stage.dropTarget == .tile(pair.1), "the tile it would go under is lit")
+        pressed.drop()
+        #expect(edits.made == ["\(pair.0) under \(pair.1)"])
+        #expect(stage.dropTarget == nil)
+
+        edits.made = []
+        #expect(try tiles.lightDrop(at: middle(of: pair.1)))
+        #expect(stage.dropTarget == .tile(pair.1))
+        #expect(!tiles.lightDrop(at: CGPoint(x: 1, y: 1)), "off the pipeline")
+        #expect(stage.dropTarget == nil, "nothing stays lit")
+        #expect(try tiles.drop("Verb", at: middle(of: pair.1)))
+        #expect(edits.made == ["Verb on \(StageHit.tile(pair.1))"])
+        #expect(stage.dropTarget == nil)
+    }
+
     @Test func thePointerFindsTilesHostsAndPipelines() async throws {
         let (continuum, sessions) = try await mesh()
         defer { sessions.forEach { $0.stop() } }

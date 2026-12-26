@@ -22,7 +22,6 @@ public final class StageRenderer {
     private let glyphs: MTLRenderPipelineState
     private let regions: MTLRenderPipelineState
     private let atlas: GlyphAtlas
-    private let shaper = TextShaper.shared
 
     /// What the last frame drew, for tests and the frame counter.
     public private(set) var lastCounts = Counts()
@@ -182,68 +181,27 @@ public final class StageRenderer {
     }
 
     private func drawStreams(_ list: [ParticleStream], encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
-        var records: [StreamInstance] = []
-        var points: [SIMD4<Float>] = []
-        var total = 0
-        for stream in list {
-            let count = stream.count
-            guard count > 0 else { continue }
-            records.append(StreamInstance(
-                color: stream.color, pointStart: Int32(points.count), pointCount: Int32(stream.path.points.count),
-                firstInstance: Int32(total), style: stream.style.rawValue, spacing: Float(stream.spacing),
-                phase: Float(stream.phase), size: Float(stream.size), length: Float(stream.path.length)
-            ))
-            for (point, length) in zip(stream.path.points, stream.path.lengths) {
-                points.append(SIMD4(Float(point.x), Float(point.y), Float(length), 0))
-            }
-            total += count
-        }
-        guard total > 0, let recordBuffer = buffer(records), let pointBuffer = buffer(points) else { return 0 }
-        uniforms.count = Int32(records.count)
+        let batch = StreamBatch(list)
+        guard batch.count > 0, let streamBuffer = buffer(batch.streams), let pointBuffer = buffer(batch.points) else { return 0 }
+        uniforms.count = Int32(batch.streams.count)
         encoder.setRenderPipelineState(streams)
-        bind(encoder, uniforms: &uniforms, buffer: recordBuffer)
+        bind(encoder, uniforms: &uniforms, buffer: streamBuffer)
         encoder.setVertexBuffer(pointBuffer, offset: 0, index: 2)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: total)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: batch.count)
         uniforms.count = 0
-        return total
+        return batch.count
     }
 
     private func drawParticles(_ list: [StageParticle], encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
-        let data = list.map { particle in
-            ParticleInstance(
-                color: particle.color, position: point(particle.position),
-                direction: SIMD2(Float(particle.direction.dx), Float(particle.direction.dy)),
-                size: Float(particle.size), style: particle.style.rawValue, fade: 1, padding: 0
-            )
-        }
-        guard let particleBuffer = buffer(data) else { return 0 }
+        guard let particleBuffer = buffer(list.map(ParticleInstance.init)) else { return 0 }
         encoder.setRenderPipelineState(singles)
         bind(encoder, uniforms: &uniforms, buffer: particleBuffer)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: data.count)
-        return data.count
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: list.count)
+        return list.count
     }
 
     private func drawTexts(_ texts: [StageText], camera: Camera, pixelScale: CGFloat, encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
-        var data: [GlyphInstance] = []
-        for text in texts {
-            let shaped = shaper.shape(text.string, font: text.font)
-            let k = text.font.size / GlyphAtlas.em
-            let pixelsPerTexel = Float(k * camera.scale * pixelScale)
-            for glyph in shaped.glyphs {
-                guard let entry = atlas.entry(for: glyph.glyph, in: glyph.font) else { continue }
-                // The glyph's box, y up from its origin, turned to world units, y down.
-                let origin = CGPoint(
-                    x: text.origin.x + glyph.position.x + entry.origin.x * k,
-                    y: text.origin.y + glyph.position.y - (entry.origin.y + entry.size.height) * k
-                )
-                data.append(GlyphInstance(
-                    color: text.color, origin: point(origin),
-                    size: SIMD2(Float(entry.size.width * k), Float(entry.size.height * k)),
-                    uvMin: entry.uvMin, uvMax: entry.uvMax, pixelsPerTexel: pixelsPerTexel,
-                    spread: Float(GlyphAtlas.spread), padding0: 0, padding1: 0
-                ))
-            }
-        }
+        let data = atlas.glyphs(of: texts, pixelsPerUnit: camera.scale * pixelScale)
         guard let glyphBuffer = buffer(data) else { return 0 }
         encoder.setRenderPipelineState(glyphs)
         bind(encoder, uniforms: &uniforms, buffer: glyphBuffer)
@@ -478,38 +436,4 @@ struct SegmentInstance {
     var kind: Int32
     var along: Float
     var padding: Float
-}
-
-struct ParticleInstance {
-    var color: SIMD4<Float>
-    var position: SIMD2<Float>
-    var direction: SIMD2<Float>
-    var size: Float
-    var style: Int32
-    var fade: Float
-    var padding: Float
-}
-
-struct StreamInstance {
-    var color: SIMD4<Float>
-    var pointStart: Int32
-    var pointCount: Int32
-    var firstInstance: Int32
-    var style: Int32
-    var spacing: Float
-    var phase: Float
-    var size: Float
-    var length: Float
-}
-
-struct GlyphInstance {
-    var color: SIMD4<Float>
-    var origin: SIMD2<Float>
-    var size: SIMD2<Float>
-    var uvMin: SIMD2<Float>
-    var uvMax: SIMD2<Float>
-    var pixelsPerTexel: Float
-    var spread: Float
-    var padding0: Float
-    var padding1: Float
 }

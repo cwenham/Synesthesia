@@ -123,16 +123,19 @@ final class AppViewer: Viewer {
         }
     }
 
-    var canvas: ContinuumStage? { workspace.canvas }
+    var views: VisualizationHost { workspace.views }
 
-    /// The canvas as it's drawn now. A window that's covered doesn't draw, so a canvas that hasn't been drawn yet is
-    /// drawn here, at the size of the window's canvas when it's known.
-    func canvasImage() -> CGImage? {
-        let canvas = workspace.canvas
-        guard let renderer = MacCanvas.renderer else { return nil }
+    /// The canvas as it's drawn now, in the style it's in. A window that's covered doesn't draw, so a canvas that hasn't been
+    /// drawn yet is drawn here, at the size of the window's canvas when it's known.
+    func canvasImage() async -> CGImage? {
+        let views = workspace.views, canvas = views.showing
         let size = canvas.currentViewSize.width > 0 ? canvas.currentViewSize : CGSize(width: 1400, height: 860)
-        let snapshot = canvas.frame(at: CACurrentMediaTime(), viewSize: size)
-        let image = renderer.image(of: snapshot, size: size, pixelScale: NSScreen.main?.backingScaleFactor ?? 2)
+        let snapshot = canvas.frame(at: CACurrentMediaTime(), viewSize: size), pixelScale = NSScreen.main?.backingScaleFactor ?? 2
+        let image = if views.drawsCity, let city = MacCanvas.city {
+            try? await city.image(of: snapshot, size: size, pixelScale: pixelScale)
+        } else {
+            MacCanvas.renderer?.image(of: snapshot, size: size, pixelScale: pixelScale)
+        }
         if let image, let folder = ProcessInfo.processInfo.environment["SYNESTHESIA_CAPTURES"], !folder.isEmpty {
             WindowCapture.save(canvas: image, to: folder)
         }
@@ -184,7 +187,7 @@ extension Bundle {
 }
 
 /// With `SYNESTHESIA_CAPTURES` naming a folder, each capture_view also saves the whole window there, as the app draws
-/// it: its views, with the Metal canvas drawn in where it is. It needs no screen recording, so a step can be looked at
+/// it: its views, with the canvas drawn in where it is. It needs no screen recording, so a step can be looked at
 /// while the window is covered.
 @MainActor
 enum WindowCapture {
@@ -209,7 +212,7 @@ enum WindowCapture {
         context.setFillColor(background)
         context.fill(CGRect(x: 0, y: 0, width: views.width, height: views.height))
         context.draw(views, in: CGRect(x: 0, y: 0, width: views.width, height: views.height))
-        if let view = find(CanvasMTKView.self, in: content) {
+        if let view = find(CanvasView.self, in: content) {
             // The canvas's frame in the content view, with y up, as Core Graphics has it.
             let frame = view.convert(view.bounds, to: content)
             let flipped = content.isFlipped ? CGRect(x: frame.minX, y: content.bounds.height - frame.maxY, width: frame.width, height: frame.height) : frame

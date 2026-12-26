@@ -18,14 +18,14 @@ public protocol Viewer: AnyObject {
     var selection: MeepAddress? { get }
     /// The stage of the pipeline the canvas is about, if it's at the pipeline level.
     var stage: PipelineStage? { get }
-    /// The whole Continuum as the canvas draws it, at every level.
-    var canvas: ContinuumStage? { get }
+    /// The visualisations the canvas can show, which it does, and how it's seen.
+    var views: VisualizationHost { get }
     /// Selects a host or pipeline in the sidebar, which moves the canvas to it; nil shows the whole mesh.
     func select(_ address: MeepAddress?)
     /// Opens the window if it's closed, without taking the person's focus.
     func reveal()
     /// The canvas as it's drawn now, if a pipeline is showing.
-    func canvasImage() -> CGImage?
+    func canvasImage() async -> CGImage?
     /// A pipeline's text, if it's open beside the canvas or has changes that aren't saved.
     func document(for pipeline: MeepPipeline) -> MeeplangDocument?
     /// Whether the text shows beside the canvas.
@@ -49,6 +49,9 @@ public protocol Viewer: AnyObject {
 }
 
 extension Viewer {
+    /// The whole Continuum as the canvas draws it, while that's the visualisation it shows: for what only the Continuum
+    /// has, such as its levels, its flows and its boundary.
+    var canvas: ContinuumStage? { views.showing as? ContinuumStage }
     public var code: CodeLevel? { nil }
     public var sources: SourceLibrary? { nil }
     public func showCode(of pipeline: MeepPipeline, host: MeepHost, at key: String, inflection: String?) -> CodeLevel? { nil }
@@ -89,7 +92,9 @@ public enum ContinuumTools {
         they are; describe_verbs says what each verb does and takes; read_inflection_source gives the C# behind \
         one, with the handling times of the modules that run it. describe_view says what the canvas and the text \
         or C# beside it show, which is cheaper and more exact than capture_view's image. show points the app at an \
-        address so the person can see what you mean, and can open a module's C#. propose_edits shows changes to a pipeline's text for the \
+        address so the person can see what you mean, can open a module's C#, and can change how the canvas is seen: \
+        the Flat view, from straight above, or the City view, where tiles stand as tall as their queues and the view \
+        tilts and turns. propose_edits shows changes to a pipeline's text for the \
         person to accept or reject; nothing changes unless they accept. sample_tap shows real messages a module \
         emits or passes on; read_saved_state says how much a pipeline's modules keep between runs, and where its state \
         machines are, and read_saved_contents gives the entries themselves; inject_message offers a message for the person to send into a module.
@@ -386,16 +391,18 @@ public enum ContinuumTools {
     static func describeView(_ viewer: Viewer) -> Tool {
         Tool(
             name: "describe_view", title: "Describe what the canvas shows",
-            description: "What the app's canvas is showing, as structure. The canvas zooms continuously from the mesh of hosts, to a host's pipelines drawn as districts, to one pipeline's tiles: it says the level, what's in focus, and each host and pipeline on screen with its place and roll-up, and how much detail each is asked for. At the pipeline level it also gives each tile's place and label, and on each wire whether particles show single messages or a rate. When the Meeplang is open beside it, says whether it's saved, whether it loads, and its problems; the canvas then draws the text as typed, with modules not running yet marked. When the C# of a module's verb shows there instead (the code level), says which inflection, where its C# came from, the lines on screen, and the handling times in its gutter. Cheaper and more exact than capture_view.",
+            description: "What the app's canvas is showing, as structure. The canvas zooms continuously from the mesh of hosts, to a host's pipelines drawn as districts, to one pipeline's tiles: it says the level, what's in focus, and each host and pipeline on screen with its place and roll-up, and how much detail each is asked for. At the pipeline level it also gives each tile's place and label, and on each wire whether particles show single messages or a rate. When the Meeplang is open beside it, says whether it's saved, whether it loads, and its problems; the canvas then draws the text as typed, with modules not running yet marked. When the C# of a module's verb shows there instead (the code level), says which inflection, where its C# came from, the lines on screen, and the handling times in its gutter. Also says which view it's drawn in, Flat or City, and the City view's tilt and heading, both in degrees. Cheaper and more exact than capture_view.",
             inputSchema: ["type": "object", "properties": [:]]
         ) { _ in
-            var result: [String: JSONValue] = ["selected": viewer.selection.map { .string($0.description) } ?? .null]
+            var result: [String: JSONValue] = [
+                "selected": viewer.selection.map { .string($0.description) } ?? .null, "view": describe(viewer.views),
+            ]
             if let canvas = viewer.canvas, canvas.currentViewSize.width > 0 {
                 result["zoom"] = describe(canvas)
             }
             guard let stage = viewer.stage, stage.currentViewSize.width > 0 else {
                 result["canvas"] = .null
-                if viewer.canvas == nil { result["note"] = "The canvas isn't showing. Use show with an address." }
+                if viewer.views.showing.currentViewSize.width == 0 { result["note"] = "The canvas isn't showing. Use show with an address." }
                 return .json(.object(result))
             }
             result["canvas"] = describe(stage)
@@ -423,7 +430,7 @@ public enum ContinuumTools {
             description: "An image of the canvas as it's drawn now. describe_view is cheaper and gives exact numbers; use this to see how things look.",
             inputSchema: ["type": "object", "properties": [:]]
         ) { _ in
-            guard let image = viewer.canvasImage(), let png = png(image) else {
+            guard let image = await viewer.canvasImage(), let png = png(image) else {
                 throw ToolError("The canvas isn't showing. Use show with an address to open the window.")
             }
             return ToolResult([.png(png), .text("The canvas at \(image.width)×\(image.height) pixels.")])
@@ -433,63 +440,76 @@ public enum ContinuumTools {
     // MARK: Showing
 
     static func show(_ viewer: Viewer) -> Tool {
-        Tool(
+        var properties: [String: JSONValue] = [
+            "address": addressSchema,
+            "code": ["type": "boolean", "default": false, "description": "With a module's address, also opens the C# of the inflection it runs beside the canvas, in place of the Meeplang."],
+        ]
+        properties.merge(AskedLook.properties(of: viewer.views)) { own, _ in own }
+        return Tool(
             name: "show", title: "Show something in the app",
-            description: "Points the app at an address so the person can see what you mean: the canvas zooms to it and it's selected in the sidebar. A host is shown with its pipelines as districts; a pipeline whole, with its tiles; a module close up, selected, and with code set, the C# of its inflection beside it. meep:// alone, with no host, shows the whole mesh of hosts; boundary draws back to the edge of the Continuum, with every host a node and the endpoints outside Meep round them.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "address": addressSchema,
-                    "code": ["type": "boolean", "default": false, "description": "With a module's address, also opens the C# of the inflection it runs beside the canvas, in place of the Meeplang."],
-                ],
-                "required": ["address"],
-            ],
+            description: "Points the app at an address so the person can see what you mean: the canvas zooms to it and it's selected in the sidebar. A host is shown with its pipelines as districts; a pipeline whole, with its tiles; a module close up, selected, and with code set, the C# of its inflection beside it. meep:// alone, with no host, shows the whole mesh of hosts; boundary draws back to the edge of the Continuum, with every host a node and the endpoints outside Meep round them. view, tilt and heading change how the canvas is seen, and can be given without an address to leave it where it is. The app keeps the view and tilt until they're changed, so change them only when the person asks or it helps them see something, such as which queues are longest.",
+            inputSchema: ["type": "object", "properties": .object(properties)],
             readOnly: false
         ) { arguments in
-            if let text = arguments["address"]?.string?.trimmingCharacters(in: .whitespaces), ["meep://", "meep:///", "mesh"].contains(text) {
-                viewer.reveal()
-                viewer.select(nil)
-                // With nothing selected already, selecting nothing changes nothing: the canvas is told itself, as from
-                // the boundary.
-                viewer.canvas?.show(nil)
-                return .json(["shown": "the whole mesh"])
+            let look = try AskedLook(arguments, for: viewer.views)
+            guard arguments["address"] != nil || !look.isEmpty else {
+                throw ToolError("Give an address to show, such as meep://local/orders, or a view, tilt or heading to see it in.")
             }
-            if let text = arguments["address"]?.string?.trimmingCharacters(in: .whitespaces).lowercased(), ["boundary", "meep://boundary"].contains(text),
-               viewer.continuum.host("boundary") == nil {
-                viewer.reveal()
-                viewer.select(nil)
-                // Once the selection has moved the view to the mesh, draw back to the boundary.
-                try await Task.sleep(for: .milliseconds(50))
-                viewer.canvas?.showBoundary()
-                let count = viewer.continuum.flowMap().boundary.count
-                return .json(["shown": "the boundary", "endpoints": .number(count)])
+            var result: [String: JSONValue] = [:]
+            if arguments["address"] != nil { result = try await move(arguments, in: viewer) } else { viewer.reveal() }
+            if !look.isEmpty {
+                try await look.take(in: viewer.views)
+                result["view"] = describe(viewer.views)
             }
-            let (host, pipeline, module) = try resolve(arguments["address"], in: viewer, needsPipeline: false)
-            viewer.reveal()
-            guard let pipeline else {
-                viewer.select(host.address)
-                return .json(["shown": .string(host.address.description)])
-            }
-            viewer.select(pipeline.address)
-            guard let module else { return .json(["shown": .string(pipeline.address.description)]) }
-            // The canvas opens its stage once SwiftUI has shown the pipeline, and lays it out on its first frame.
-            let deadline = ProcessInfo.processInfo.systemUptime + 3
-            while !(viewer.stage?.pipeline === pipeline && viewer.stage?.isLaidOut == true) {
-                guard ProcessInfo.processInfo.systemUptime < deadline else {
-                    throw ToolError("\(pipeline.address) is selected, but its canvas didn't open. Is the window showing?")
-                }
-                try await Task.sleep(for: .milliseconds(50))
-            }
-            viewer.stage?.show(module.key)
-            var shown: [String: JSONValue] = ["shown": .string(pipeline.address.module(module.key).description), "label": .string(module.label)]
-            if arguments["code"]?.bool == true {
-                guard let code = viewer.showCode(of: pipeline, host: host, at: module.key, inflection: nil) else {
-                    throw ToolError("\(module.label)'s C# can't be shown here.")
-                }
-                shown["code"] = .string(code.subject.name)
-            }
-            return .json(.object(shown))
+            return .json(.object(result))
         }
+    }
+
+    /// Moves the canvas to an address, and says what it shows now.
+    private static func move(_ arguments: JSONValue, in viewer: Viewer) async throws -> [String: JSONValue] {
+        if let text = arguments["address"]?.string?.trimmingCharacters(in: .whitespaces), ["meep://", "meep:///", "mesh"].contains(text) {
+            viewer.reveal()
+            viewer.select(nil)
+            // With nothing selected already, selecting nothing changes nothing: the canvas is told itself, as from
+            // the boundary.
+            viewer.views.showing.show(ViewFocus(), animated: true)
+            return ["shown": "the whole mesh"]
+        }
+        if let text = arguments["address"]?.string?.trimmingCharacters(in: .whitespaces).lowercased(), ["boundary", "meep://boundary"].contains(text),
+           viewer.continuum.host("boundary") == nil {
+            viewer.reveal()
+            viewer.select(nil)
+            // Once the selection has moved the view to the mesh, draw back to the boundary.
+            try await Task.sleep(for: .milliseconds(50))
+            viewer.canvas?.showBoundary()
+            let count = viewer.continuum.flowMap().boundary.count
+            return ["shown": "the boundary", "endpoints": .number(count)]
+        }
+        let (host, pipeline, module) = try resolve(arguments["address"], in: viewer, needsPipeline: false)
+        viewer.reveal()
+        guard let pipeline else {
+            viewer.select(host.address)
+            return ["shown": .string(host.address.description)]
+        }
+        viewer.select(pipeline.address)
+        guard let module else { return ["shown": .string(pipeline.address.description)] }
+        // The canvas opens its stage once SwiftUI has shown the pipeline, and lays it out on its first frame.
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while !(viewer.stage?.pipeline === pipeline && viewer.stage?.isLaidOut == true) {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw ToolError("\(pipeline.address) is selected, but its canvas didn't open. Is the window showing?")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        viewer.stage?.show(module.key)
+        var shown: [String: JSONValue] = ["shown": .string(pipeline.address.module(module.key).description), "label": .string(module.label)]
+        if arguments["code"]?.bool == true {
+            guard let code = viewer.showCode(of: pipeline, host: host, at: module.key, inflection: nil) else {
+                throw ToolError("\(module.label)'s C# can't be shown here.")
+            }
+            shown["code"] = .string(code.subject.name)
+        }
+        return shown
     }
 
     // MARK: Debugging
@@ -1100,7 +1120,7 @@ public enum ContinuumTools {
             [.rounded(r.minX, places: 0), .rounded(r.minY, places: 0), .rounded(r.width, places: 0), .rounded(r.height, places: 0)]
         }
         let tiles: [JSONValue] = snapshot.tiles.map { tile in
-            let shown = camera.viewRect(tile.frame, in: size)
+            let shown = camera.viewRect(tile.frame, standing: tile.height, in: size)
             var entry: [String: JSONValue] = [
                 "address": .string(pipeline.address.module(tile.id).description),
                 "shape": .string(String(describing: tile.shape)),
@@ -1188,7 +1208,7 @@ public enum ContinuumTools {
                     guard drawn.intersects(screen) else { return nil }
                     return [
                         "address": .string(pipeline.address.description), "frame": rect(drawn),
-                        "drawnAs": .string(camera.scale >= canvas.theme.continuum.tilesFrom ? "tiles" : "district"),
+                        "drawnAs": .string(canvas.showsTiles(pipeline) ? "tiles" : "district"),
                         "detailAskedFor": .string(String(describing: pipeline.detail)),
                         "line": .string(PipelineSummaryLine(pipeline, current: host.isReachable && pipeline.state.isLive, standing: canvas.standing(of: pipeline)).line),
                     ]

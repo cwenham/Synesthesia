@@ -86,28 +86,26 @@ extension ContinuumStage {
     }
 
     /// The groups' lines: between hosts at every distance, and between copies of a pipeline while hosts are plates.
-    func addGroupLines(plate: Float, screen: CGRect, into snapshot: inout StageSnapshot) {
+    func addGroupLines(plate: Float, sight: Sight, into snapshot: inout StageSnapshot) {
         let look = theme.groups
         for line in groupLines {
             if line.kind == .member {
                 if plate > 0.02, let a = hostPlaces[line.from.host]?.at(time), let b = hostPlaces[line.to.host]?.at(time) {
-                    add(line, between: a, and: b, color: look.member, width: look.memberWidth, opacity: plate, screen: screen, into: &snapshot)
+                    add(line, between: a, and: b, color: look.member, width: look.memberWidth, opacity: plate, sight: sight, into: &snapshot)
                 }
-                if plate < 0.98, let a = nodeFrame(line.from.host), let b = nodeFrame(line.to.host) {
-                    add(line, between: a, and: b, color: look.member, width: look.memberWidth, opacity: 1 - plate, screen: screen, into: &snapshot)
+                if plate < 0.98, let a = nodeFrame(line.from.host, sight: sight), let b = nodeFrame(line.to.host, sight: sight) {
+                    add(line, between: a, and: b, color: look.member, width: look.memberWidth, opacity: 1 - plate, sight: sight, into: &snapshot)
                 }
             } else if plate > 0.02, let a = frame(of: line.from), let b = frame(of: line.to) {
-                add(line, between: a, and: b, color: look.copies, width: look.copiesWidth, opacity: plate, screen: screen, into: &snapshot)
+                add(line, between: a, and: b, color: look.copies, width: look.copiesWidth, opacity: plate, sight: sight, into: &snapshot)
             }
         }
     }
 
     private func add(
-        _ line: GroupLine, between a: CGRect, and b: CGRect, color: StageColor, width: Float, opacity: Float, screen: CGRect, into snapshot: inout StageSnapshot
+        _ line: GroupLine, between a: CGRect, and b: CGRect, color: StageColor, width: Float, opacity: Float, sight: Sight, into snapshot: inout StageSnapshot
     ) {
         let start = border(of: a, toward: CGPoint(x: b.midX, y: b.midY)), end = border(of: b, toward: CGPoint(x: a.midX, y: a.midY))
-        let bounds = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
-        guard bounds.insetBy(dx: -8 / camera.scale, dy: -8 / camera.scale).intersects(screen) else { return }
         let tint = line.isGood ? color : theme.colors.error
         let isHovered = hovered == .flow(line.id)
         // A shared pipeline's lines are quiet until pointed at.
@@ -116,15 +114,15 @@ extension ContinuumStage {
             id: line.id, kind: line.isGood && line.kind != .standby ? .flow : .declared, points: [start, end],
             color: tint.with(alpha: alpha * opacity), isHovered: isHovered, width: width
         )
+        guard sight.sees(wire, within: 8) else { return }
         snapshot.wires.append(wire)
         drawnFlows.append((line.id, wire))
     }
 
-    /// A ring round a leader drawn as a node.
-    func addLeaderRing(_ host: MeepHost, node: CGRect, opacity: Float, into snapshot: inout StageSnapshot) {
+    /// A ring round a leader drawn as a node, `gap` out from it.
+    func addLeaderRing(_ host: MeepHost, node: CGRect, gap: CGFloat, opacity: Float, into snapshot: inout StageSnapshot) {
         guard let member = group(of: host)?.leader, member.host == host.name else { return }
         let look = theme.groups
-        let gap = look.ringGap / camera.scale
         let ring = node.insetBy(dx: -gap, dy: -gap)
         snapshot.regions.append(StageRegion(
             id: "leader:\(host.name)", frame: ring, cornerRadius: ring.width / 2, fill: .zero, stroke: look.member.with(alpha: look.member.w * opacity),
@@ -132,10 +130,10 @@ extension ContinuumStage {
         ))
     }
 
-    /// Where a host is drawn as a node, in world units.
-    func nodeFrame(_ host: String) -> CGRect? {
+    /// Where a host is drawn as a node, in world units; out of the camera's sight, where it would be, for the lines to it.
+    func nodeFrame(_ host: String, sight: Sight) -> CGRect? {
         guard let frame = hostPlaces[host]?.at(time) else { return nil }
-        let radius = theme.continuum.nodeSize / 2 / camera.scale
+        let radius = theme.continuum.nodeSize / 2 / (sight.scale(at: CGPoint(x: frame.midX, y: frame.midY)) ?? camera.scale)
         return CGRect(x: frame.midX - radius, y: frame.midY - radius, width: radius * 2, height: radius * 2)
     }
 }

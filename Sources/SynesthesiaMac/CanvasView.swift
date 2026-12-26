@@ -1,62 +1,79 @@
 import AppKit
 import CodeEditing
-import MetalKit
 import MetalStage
+import RealityStage
 import Stage
 import SwiftUI
 import SynesthesiaUI
 
-/// The Mac's canvas surface: a Metal view that draws the Continuum every frame and turns the pointer, trackpad and
-/// mouse into its gestures, and those of the pipeline under the pointer when its tiles are drawn.
+/// The Mac's canvas surface: a view that draws what a window's ``VisualizationHost`` shows, in the style it says, and turns
+/// the pointer, trackpad and mouse into the visualisation's gestures, and those of the pipeline under the pointer when it
+/// draws tiles that can be edited.
 struct MacCanvas: NSViewRepresentable {
-    let stage: ContinuumStage
+    let host: VisualizationHost
 
     /// One renderer for the app, so the glyph atlas is shared by every canvas.
     @MainActor static let renderer = StageRenderer()
+    /// The City view's, once it has first been asked for: it takes a second or so to make, and a pipeline that's only read
+    /// in the Flat view needn't wait for it.
+    @MainActor static private(set) var city: CityRenderer?
+    @MainActor private static var making: Task<CityRenderer, Error>?
+
+    /// Makes the City view's renderer, or gives the one that's made.
+    @MainActor static func makeCity() async throws -> CityRenderer {
+        if let city { return city }
+        let task = making ?? Task { try await CityRenderer(device: renderer?.device) }
+        making = task
+        do {
+            let made = try await task.value
+            city = made
+            return made
+        } catch {
+            making = nil
+            throw error
+        }
+    }
 
     static var provider: CanvasSurfaceProvider {
-        CanvasSurfaceProvider { stage in
+        CanvasSurfaceProvider { host in
             if renderer == nil {
                 return AnyView(ContentUnavailableView("Metal isn't available", systemImage: "exclamationmark.triangle",
                                                       description: Text("The canvas needs a Metal GPU.")))
             }
-            return AnyView(MacCanvas(stage: stage))
+            return AnyView(MacCanvas(host: host))
         }
     }
 
-    func makeNSView(context: Context) -> CanvasMTKView {
-        CanvasMTKView(stage: stage, renderer: Self.renderer!)
+    func makeNSView(context: Context) -> CanvasView {
+        CanvasView(host: host, renderer: Self.renderer!)
     }
 
-    func updateNSView(_ view: CanvasMTKView, context: Context) {}
+    func updateNSView(_ view: CanvasView, context: Context) {}
 }
 
-final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
-    private let canvas: ContinuumStage
-    private let renderer: StageRenderer
+/// Takes the pointer and keys for whichever style the canvas is drawn in. What draws it is in the ``CanvasFaces`` beneath.
+final class CanvasView: NSView, NSMenuItemValidation {
+    private let host: VisualizationHost
+    private let faces: CanvasFaces
+    private var canvas: any Visualization { host.showing }
     private var dragged = false
-    /// The tile pressed on, which a drag moves, and the pipeline it's in.
-    private var pressedTile: String?
-    private var pressedStage: PipelineStage?
-    /// The pipeline under the pointer, or the one in focus, for keys, menus and drops.
-    private var stage: PipelineStage? { canvas.focusedStage }
+    /// The tile pressed on, which a drag moves.
+    private var pressedTile: PressedTile?
+    /// The visualisation's tiles, if it draws any that can be edited.
+    private var tiles: (any TileEditing)? { canvas as? any TileEditing }
+    /// The pipeline in focus, for keys and ⌘Z.
+    private var stage: PipelineStage? { tiles?.focusedStage }
     /// Where the mouse went down, to tell a drag from a click.
     private var pressedAt: CGPoint = .zero
 
-    init(stage: ContinuumStage, renderer: StageRenderer) {
-        canvas = stage
-        self.renderer = renderer
-        super.init(frame: .zero, device: renderer.device)
-        colorPixelFormat = renderer.pixelFormat
-        framebufferOnly = true
-        preferredFramesPerSecond = 120
-        let background = Theme.current.canvas.background
-        clearColor = MTLClearColor(red: Double(background.x), green: Double(background.y), blue: Double(background.z), alpha: 1)
-        delegate = self
+    init(host: VisualizationHost, renderer: StageRenderer) {
+        self.host = host
+        faces = CanvasFaces(host: host, renderer: renderer)
+        super.init(frame: .zero)
+        addSubview(faces)
         // Verbs from the palette and messages from probes are dropped here, as text.
         registerForDraggedTypes([.string])
         setAccessibilityRole(.group)
-        setAccessibilityLabel("The Continuum: hosts and their pipelines")
     }
 
     @available(*, unavailable)
@@ -67,22 +84,13 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // MARK: Drawing
-
-    nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-    nonisolated func draw(in view: MTKView) {
-        MainActor.assumeIsolated { drawFrame() }
+    override func layout() {
+        super.layout()
+        faces.frame = bounds
     }
 
-    private func drawFrame() {
-        guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
-              let commands = renderer.makeCommandBuffer() else { return }
-        let snapshot = canvas.frame(at: CACurrentMediaTime(), viewSize: bounds.size)
-        renderer.encode(snapshot, into: commands, pass: pass, size: bounds.size, pixelScale: window?.backingScaleFactor ?? 2)
-        commands.present(drawable)
-        commands.commit()
-    }
+    /// Everything that happens over the canvas is its own, not the faces'.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     // MARK: Pointer
 
@@ -110,13 +118,7 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
         // A drag that starts on a tile moves it, and everything under it, under the tile it's dropped on; one that
         // starts on the background moves the view.
         pressedAt = location(of: event)
-        pressedTile = nil
-        pressedStage = nil
-        if case .inside(_, .tile(let key))? = canvas.hit(at: pressedAt), let under = canvas.pipelineStage(at: pressedAt),
-           under.editing != nil, !event.modifierFlags.contains(.command) {
-            pressedTile = key
-            pressedStage = under
-        }
+        pressedTile = event.modifierFlags.contains(.command) ? nil : tiles?.pressTile(at: pressedAt)
         if event.clickCount == 2 {
             // A tile opens its text beside the canvas; a pipeline or host is zoomed into; the background shows all.
             canvas.doubleClick(at: pressedAt)
@@ -126,31 +128,29 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
     /// Dragging the background moves the view; dragging a tile carries its ghost, lighting the tile it would go under.
     override func mouseDragged(with event: NSEvent) {
         let point = location(of: event)
-        if let pressedTile, let pressedStage {
+        if let pressedTile {
             // A few points of wobble is still a click.
             guard dragged || hypot(point.x - pressedAt.x, point.y - pressedAt.y) > 4 else { return }
             dragged = true
             NSCursor.closedHand.set()
             canvas.hover(at: nil)
-            pressedStage.dragTile(pressedTile, to: point)
+            pressedTile.drag(to: point)
             return
         }
         dragged = true
         NSCursor.closedHand.set()
-        canvas.pan(by: CGVector(dx: event.deltaX, dy: event.deltaY))
+        canvas.pan(by: CGVector(dx: event.deltaX, dy: event.deltaY), to: point)
         canvas.hover(at: nil)
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let moving = pressedTile, let pressedStage, dragged {
-            pressedTile = nil
-            self.pressedStage = nil
+        let pressed = pressedTile
+        pressedTile = nil
+        if let pressed, dragged {
             NSCursor.arrow.set()
-            pressedStage.editing?.move(moving, under: pressedStage.endTileDrag())
+            pressed.drop()
             return
         }
-        pressedTile = nil
-        pressedStage = nil
         if dragged {
             NSCursor.arrow.set()
             canvas.hover(at: location(of: event))
@@ -167,13 +167,22 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
             canvas.zoom(by: exp(lines * 0.5), at: point)
         } else {
             let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
-            canvas.pan(by: CGVector(dx: event.scrollingDeltaX * scale, dy: event.scrollingDeltaY * scale))
+            canvas.pan(by: CGVector(dx: event.scrollingDeltaX * scale, dy: event.scrollingDeltaY * scale), to: point)
         }
         canvas.hover(at: point)
     }
 
     override func magnify(with event: NSEvent) {
         canvas.zoom(by: 1 + event.magnification, at: location(of: event))
+    }
+
+    /// Two fingers turning turn the City view, about the pointer. Let go near enough to upright, it goes the rest of the way.
+    override func rotate(with event: NSEvent) {
+        guard host.isTurnable else { return }
+        // AppKit has the fingers' turn anticlockwise, and turning the ground that way turns the view clockwise.
+        host.turn(by: CGFloat(event.rotation) * .pi / 180, at: location(of: event))
+        canvas.hover(at: nil)
+        if event.phase == .ended, abs(canvas.attitude.heading) < 7 * .pi / 180 { host.faceUp() }
     }
 
     override func smartMagnify(with event: NSEvent) {
@@ -194,7 +203,7 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
 
     /// A tile's menu: probe it, send it a message, show it in the text or its C#, or delete it. A wire's: probe it.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let stage = canvas.pipelineStage(at: location(of: event)) else { return nil }
+        guard let stage = tiles?.pipelineStage(at: location(of: event)) else { return nil }
         let hit = stage.hit(at: location(of: event))
         if case .wire(let key)? = hit, let editing = stage.editing {
             let menu = NSMenu()
@@ -261,52 +270,39 @@ final class CanvasMTKView: MTKView, MTKViewDelegate, NSMenuItemValidation {
         draggingUpdated(sender)
     }
 
-    /// The pipeline a drop would go to: the one drawn in full under the pointer, if it can be edited.
-    private func dropStage(_ sender: any NSDraggingInfo) -> PipelineStage? {
-        guard let under = canvas.pipelineStage(at: convert(sender.draggingLocation, from: nil)), under.editing != nil else { return nil }
-        return under
-    }
-
     /// Lights what a drop would land on: a tile, or a wire.
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.availableType(from: [.string]) != nil, let under = dropStage(sender) else {
-            clearDropTargets()
+        guard sender.draggingPasteboard.availableType(from: [.string]) != nil,
+              tiles?.lightDrop(at: convert(sender.draggingLocation, from: nil)) == true else {
+            tiles?.endDrop()
             return []
         }
-        // While something is dragged over, what it would land on is lit, and nothing shows as hovered.
-        canvas.hover(at: nil)
-        clearDropTargets(except: under)
-        under.dropTarget = under.hit(at: convert(sender.draggingLocation, from: nil))
         return .copy
     }
 
-    private func clearDropTargets(except kept: PipelineStage? = nil) {
-        for pipeline in canvas.continuum.hosts.flatMap(\.pipelines) {
-            let stage = canvas.stage(for: pipeline)
-            if stage !== kept { stage.dropTarget = nil }
-        }
-    }
-
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        clearDropTargets()
+        tiles?.endDrop()
         canvas.hover(at: nil)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        clearDropTargets()
-        guard let under = dropStage(sender), let payload = sender.draggingPasteboard.string(forType: .string), let editing = under.editing else { return false }
-        let hit = under.hit(at: convert(sender.draggingLocation, from: nil))
+        let point = convert(sender.draggingLocation, from: nil)
+        guard let tiles, tiles.dropStage(at: point) != nil, let payload = sender.draggingPasteboard.string(forType: .string) else {
+            tiles?.endDrop()
+            return false
+        }
         window?.makeFirstResponder(self)
-        return editing.drop(payload, on: hit)
+        return tiles.drop(payload, at: point)
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        clearDropTargets()
+        tiles?.endDrop()
     }
 
     // MARK: VoiceOver
 
     override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityLabel() -> String? { canvas.title }
 
     override func accessibilityChildren() -> [Any]? {
         guard let window else { return [] }

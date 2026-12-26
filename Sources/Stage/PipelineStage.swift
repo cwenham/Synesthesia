@@ -276,6 +276,9 @@ public final class PipelineStage {
         var expired = Flow()
         var failures: Int64?
         var flashed: Double = -10
+        /// How tall it stands, as its queue grows and shrinks.
+        var height = EasedLength()
+        var storeys = Storeys()
     }
 
     public init(pipeline: MeepPipeline, host: MeepHost?) {
@@ -305,11 +308,11 @@ public final class PipelineStage {
         } else {
             if size != viewSize {
                 viewSize = size
-                if !cameraMoved, fitted { camera = Camera.fitting(bounds, in: size) }
+                if !cameraMoved, fitted { camera = destination.fitting(bounds, in: size) }
             }
             layOutIfChanged()
             if !fitted, !tiles.isEmpty, size.width > 0 {
-                camera = Camera.fitting(bounds, in: size)
+                camera = destination.fitting(bounds, in: size)
                 fitted = true
             }
             if let easing = cameraEasing {
@@ -319,6 +322,7 @@ public final class PipelineStage {
         }
 
         var snapshot = StageSnapshot()
+        var labels: [TileLabel] = []
         snapshot.camera = camera
         snapshot.time = time
         snapshot.theme = theme
@@ -403,20 +407,31 @@ public final class PipelineStage {
             flows.failures = failures
             let flash = Float(max(0, 1 - (time - flows.flashed) / theme.tiles.flashSeconds))
 
+            let ghost = module.isNew || module.isBeingEdited || module.isProposed || module.isRemoved
+            flows.height.ease(to: ghost ? 0 : theme.city.height(queued: module.counts.queued), at: time, over: theme.city.heightSeconds)
+            // Seen at a tilt, what a tile holds back is on its roof, what it drops falls from there, and what expires goes up
+            // like smoke.
+            let height = flows.height.value(at: time)
+            flows.storeys.follow(height, look: theme.city, at: time)
+            let roof = height + theme.particles.messageSize
+
             let center = CGPoint(x: face.midX, y: face.midY)
             let inlet = CGPoint(x: center.x + tile.shape.leftEdge(atY: 0, size: tile.size) + 2, y: center.y)
             if module.role == .filter {
-                let path = StageWire(id: "\(key).held", kind: .main, points: [inlet, CGPoint(x: center.x, y: center.y - 4)], color: .zero)
+                var path = StageWire(id: "\(key).held", kind: .main, points: [inlet, CGPoint(x: center.x, y: center.y - 4)], color: .zero)
+                (path.startHeight, path.endHeight) = (roof, roof)
                 drawTileFlow(&flows.heldBack, count: module.counts.heldBack, rate: module.rate(.heldBack), path: path,
                              color: tile.color, current: current, elapsed: elapsed, into: &snapshot)
             }
             let bottom = CGPoint(x: center.x + 6, y: face.maxY + theme.tiles.depth - 2)
-            let spill = StageWire(id: "\(key).dropped", kind: .main, points: WireRouter.route(
+            var spill = StageWire(id: "\(key).dropped", kind: .main, points: WireRouter.route(
                 from: bottom, to: CGPoint(x: bottom.x + 26, y: bottom.y + 34), through: []), color: .zero)
+            spill.startHeight = height
             drawTileFlow(&flows.dropped, count: module.counts.dropped, rate: module.rate(.dropped), path: spill,
                          color: theme.colors.dropped, current: current, elapsed: elapsed, into: &snapshot)
             let top = CGPoint(x: center.x - 8, y: face.minY + 4)
-            let rise = StageWire(id: "\(key).expired", kind: .main, points: [top, CGPoint(x: top.x - 6, y: top.y - 30)], color: .zero)
+            var rise = StageWire(id: "\(key).expired", kind: .main, points: [top, CGPoint(x: top.x - 6, y: top.y - 30)], color: .zero)
+            (rise.startHeight, rise.endHeight) = (roof, roof + theme.city.smokeRise)
             drawTileFlow(&flows.expired, count: module.counts.expired, rate: module.rate(.expired), path: rise,
                          color: theme.colors.expired, current: current, elapsed: elapsed, into: &snapshot)
             tileFlows[key] = flows
@@ -427,17 +442,24 @@ public final class PipelineStage {
 
             let color = module.isRemoved ? theme.colors.error : module.isProposed ? theme.colors.proposed : module.isBeingEdited ? theme.colors.editing
                 : current ? tile.color : theme.colors.dimmed.mixed(with: tile.color, by: 0.25)
-            let ghost = module.isNew || module.isBeingEdited || module.isProposed || module.isRemoved
-            snapshot.tiles.append(StageTile(
+            var drawn = StageTile(
                 id: key, shape: tile.shape, frame: face, color: color, flash: current ? flash : 0,
                 isHovered: hovered == .tile(key) || pointedFromText == key || dropTarget == .tile(key) || litPath.contains(key),
                 isSelected: selection.contains(key),
                 isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost,
                 isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0,
-                isCopy: module.graph?.copyOf != nil
-            ))
+                isCopy: module.graph?.copyOf != nil, height: height
+            )
+            drawn.storeyGlow = flows.storeys.glow(at: time, look: theme.city)
+            snapshot.tiles.append(drawn)
             drawEdge(of: module, tile: tile, face: face, isLit: current && !module.isNew, into: &snapshot)
-            addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)
+            labels.append(label(of: module, tile: tile, face: face, current: current))
+        }
+        if camera.isFlat {
+            snapshot.texts += labels.flatMap(\.lines)
+        } else {
+            var tilted = TiltedLabels(among: snapshot.tiles, seenBy: Sight(camera, in: viewSize), shaper: .shared)
+            snapshot.texts += tilted.fit(labels)
         }
         drawDraggedTile(into: &snapshot)
         return snapshot
@@ -599,7 +621,7 @@ public final class PipelineStage {
         if hadTiles {
             moving = Easing(from: 0, to: 1, start: time, duration: 0.8)
             if !cameraMoved, viewSize.width > 0 {
-                cameraEasing = Easing(from: camera, to: Camera.fitting(bounds, in: viewSize), start: time)
+                cameraEasing = Easing(from: camera, to: destination.fitting(bounds, in: viewSize), start: time)
             }
         }
     }
@@ -700,12 +722,13 @@ public final class PipelineStage {
     private func drawEdge(of module: StageModule, tile: PlacedTile, face: CGRect, isLit: Bool, into snapshot: inout StageSnapshot) {
         let tint: StageColor = module.isRemoved ? theme.colors.error.with(alpha: 0.45) : isLit || module.isProposed ? theme.wires.color.mixed(with: tile.color, by: theme.edges.arrowTint)
             : theme.colors.dimmed.with(alpha: 0.6)
-        let isReadable = camera.scale * theme.labels.detailFont.size >= theme.labels.smallestDetail
+        let isReadable = scale(at: CGPoint(x: face.midX, y: face.midY)) * theme.labels.detailFont.size >= theme.labels.smallestDetail
         if let crossing = crossings[module.key] {
             let edge = crossing.edge(of: face, shape: tile.shape)
             snapshot.arrows.append(crossing.arrow(id: "\(module.key).\(crossing.isInward ? "in" : "out")", from: edge, color: tint))
             if isReadable {
-                snapshot.texts.append(StageText(crossing.label, at: crossing.labelOrigin(from: edge), font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
+                let place = crossing.labelPlace(from: edge, heading: camera.heading)
+                snapshot.texts.append(StageText(crossing.label, at: place.origin, of: place.anchor, font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
             }
         }
         if isReadable, module.graph?.trust != nil, reading.feeding.contains(module.key) {
@@ -807,17 +830,21 @@ public final class PipelineStage {
 
     // MARK: Labels
 
-    private func addLabel(for module: StageModule, tile: PlacedTile, face: CGRect, current: Bool, into snapshot: inout StageSnapshot) {
+    private func label(of module: StageModule, tile: PlacedTile, face: CGRect, current: Bool) -> TileLabel {
+        var label = TileLabel()
         // Text too small to read isn't drawn.
-        let x = face.minX
-        var y = face.maxY + theme.tiles.depth + theme.labels.gap
-        if camera.scale * theme.labels.titleFont.size >= theme.labels.smallestTitle {
-            snapshot.texts.append(StageText(tile.title, at: CGPoint(x: x, y: y), font: theme.labels.titleFont, color: current ? theme.colors.title : theme.colors.detail, tile: module.key))
+        let anchor = face.labelAnchor(heading: camera.heading), scale = scale(at: anchor)
+        var origin = CGPoint(x: anchor.x, y: anchor.y + theme.tiles.depth + theme.labels.gap)
+        func line(_ string: String, _ font: StageFont, _ color: StageColor) -> StageText {
+            StageText(string, at: origin, of: anchor, font: font, color: color, tile: module.key)
         }
-        y += theme.labels.detailLineHeight
-        guard camera.scale * theme.labels.detailFont.size >= theme.labels.smallestDetail else { return }
-        snapshot.texts.append(StageText(tile.detail, at: CGPoint(x: x, y: y), font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
-        y += theme.labels.noteLineHeight
+        if scale * theme.labels.titleFont.size >= theme.labels.smallestTitle {
+            label.title = line(tile.title, theme.labels.titleFont, current ? theme.colors.title : theme.colors.detail)
+        }
+        guard scale * theme.labels.detailFont.size >= theme.labels.smallestDetail else { return label }
+        origin.y += theme.labels.detailLineHeight
+        label.detail = line(tile.detail, theme.labels.detailFont, theme.colors.detail)
+        origin.y += theme.labels.noteLineHeight
         let note: (String, StageColor)? = module.isRemoved ? ("to be removed", theme.colors.error)
             : module.isProposed ? ("proposed", theme.colors.proposed)
             : module.isChanged ? ("changed", theme.colors.proposed)
@@ -825,39 +852,81 @@ public final class PipelineStage {
             : module.isNew ? ("not running yet", theme.colors.detail)
             : nil
         if let (text, color) = note {
-            snapshot.texts.append(StageText(text, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: color, tile: module.key))
-            return
+            label.note = line(text, theme.labels.rateFont, color)
+            return label
         }
-        guard current else { return }
+        guard current else { return label }
         var rate = StageFormat.rate(module.role == .source || module.counts.received == 0 && module.counts.emitted > 0
             ? module.rate(.emitted) : module.rate(.received))
         if module.counts.queued > 0 { rate += ", \(StageFormat.count(module.counts.queued)) queued" }
         // Refusals at its gate say so where they happen; the hover card says why.
         let denied = module.rate(.denied)
         if denied > 0 { rate += ", \(StageFormat.rate(denied)) denied" }
-        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: denied > 0 ? theme.colors.error : tile.color, tile: module.key))
+        label.note = line(rate, theme.labels.rateFont, denied > 0 ? theme.colors.error : tile.color)
+        return label
     }
 
     // MARK: Pointer and gestures
 
+    /// How many view points a world unit takes at a point on the ground: with the view tilted, more the nearer it is.
+    private func scale(at world: CGPoint) -> CGFloat { camera.scale(at: world, in: viewSize) }
+
+    /// How tall a tile stands now.
+    func height(of key: String) -> CGFloat { tileFlows[key]?.height.value(at: time) ?? 0 }
+
     /// What's at `point`, in view points: a tile (or its label) before a wire.
-    public func hit(at point: CGPoint) -> StageHit? {
-        let world = camera.worldPoint(point, in: viewSize)
+    public func hit(at point: CGPoint) -> StageHit? { hit(along: camera.ray(through: point, in: viewSize)) }
+
+    /// What a line of sight meets first: a tile, by its top or its side, or its label; before a wire on the ground.
+    public func hit(along ray: StageRay) -> StageHit? { meeting(ray)?.hit }
+
+    /// Something of this pipeline's that a line of sight meets, and how far along it, to tell which of two is in front.
+    struct Meeting {
+        var hit: StageHit
+        var distance: Double
+    }
+
+    func meeting(_ ray: StageRay) -> Meeting? {
+        var nearest: Meeting?
+        for key in order.reversed() {
+            guard let tile = tiles[key], let reach = ray.reach(upTo: Double(height(of: key))) else { continue }
+            let face = CGRect(origin: tile.frame.origin, size: tile.size)
+            let ends = [reach.lowerBound, reach.upperBound].map { distance -> CGPoint in
+                let under = ray.ground(under: distance)
+                return CGPoint(x: under.x - face.midX, y: under.y - face.midY)
+            }
+            guard let entry = tile.shape.entry(from: ends[0], to: ends[1], size: tile.size) else { continue }
+            let distance = reach.lowerBound + (reach.upperBound - reach.lowerBound) * Double(entry)
+            if distance < nearest?.distance ?? .infinity { nearest = Meeting(hit: .tile(key), distance: distance) }
+        }
+        guard let world = ray.point(), let onGround = ray.reach(upTo: 0)?.lowerBound else { return nearest }
+        if let nearest, nearest.distance < onGround { return nearest }
+        return (label(along: ray) ?? wire(at: world)).map { Meeting(hit: $0, distance: onGround) } ?? nearest
+    }
+
+    /// The tile whose label a line of sight goes through, turned to face the camera as it's drawn.
+    private func label(along ray: StageRay) -> StageHit? {
+        let point = camera.viewPoint(along: ray, in: viewSize), sight = Sight(camera, in: viewSize)
         for key in order.reversed() {
             guard let tile = tiles[key] else { continue }
             let face = CGRect(origin: tile.frame.origin, size: tile.size)
-            let local = CGPoint(x: world.x - face.midX, y: world.y - face.midY)
-            if tile.shape.contains(local, size: tile.size) { return .tile(key) }
-            let label = CGRect(x: tile.frame.minX, y: face.maxY + theme.tiles.depth, width: tile.labelWidth, height: theme.labels.height)
-            if label.contains(world) { return .tile(key) }
+            let anchor = face.labelAnchor(heading: camera.heading)
+            let label = CGRect(x: anchor.x, y: anchor.y + theme.tiles.depth, width: tile.labelWidth, height: theme.labels.height)
+            if sight.area(ofLabel: label, of: anchor).contains(point) { return .tile(key) }
             // The types at the pipeline's edge are the tile's too, so its card gives them in full.
             if let crossing = crossings[key] {
-                let origin = crossing.labelOrigin(from: crossing.edge(of: face, shape: tile.shape))
+                let place = crossing.labelPlace(from: crossing.edge(of: face, shape: tile.shape), heading: camera.heading)
                 let size = theme.labels.detailFont.size
-                if CGRect(x: origin.x, y: origin.y - size, width: crossing.labelWidth, height: size * 1.4).contains(world) { return .tile(key) }
+                let label = CGRect(x: place.origin.x, y: place.origin.y - size, width: crossing.labelWidth, height: size * 1.4)
+                if sight.area(ofLabel: label, of: place.anchor).contains(point) { return .tile(key) }
             }
         }
-        let reach = 5 / camera.scale + 1
+        return nil
+    }
+
+    /// The wire within a few points of a point on the ground.
+    private func wire(at world: CGPoint) -> StageHit? {
+        let reach = 5 / scale(at: world) + 1
         var best: (key: String, distance: CGFloat)?
         for (key, wire) in wires {
             let distance = wire.distance(to: world)
@@ -895,11 +964,11 @@ public final class PipelineStage {
         }
     }
 
-    /// Scrolling moves the view, as content dragged by `offset` view points.
-    public func pan(by offset: CGVector) {
+    /// Scrolling moves the view, as content dragged by `offset` view points, with the pointer now at `point`, or the middle.
+    public func pan(by offset: CGVector, to point: CGPoint? = nil) {
         cameraEasing = nil
         cameraMoved = true
-        camera = camera.panned(by: offset)
+        camera = camera.panned(by: offset, to: point ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
     }
 
     /// Pinching zooms around the pointer, following the fingers. Going on past the closest zoom over a tile opens its
@@ -922,11 +991,11 @@ public final class PipelineStage {
     /// Zooms in or out a step around the middle, eased.
     public func step(zoomingIn: Bool) {
         // Zooming in a step at the closest zoom opens the selected module's text.
-        if zoomingIn, (cameraEasing?.to ?? camera).scale >= Camera.maximumScale * 0.999, let key = order.first(where: selection.contains) {
+        if zoomingIn, destination.scale >= Camera.maximumScale * 0.999, let key = order.first(where: selection.contains) {
             requestText(at: key)
             return
         }
-        let target = (cameraEasing?.to ?? camera).zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
+        let target = destination.zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
         cameraMoved = true
         move(to: target)
     }
@@ -934,8 +1003,12 @@ public final class PipelineStage {
     /// Shows the whole pipeline, eased, and follows its layout again.
     public func fit() {
         cameraMoved = sharedCamera != nil
-        move(to: Camera.fitting(bounds, in: viewSize))
+        move(to: destination.fitting(bounds, in: viewSize))
     }
+
+    /// Where the camera is going, or is. Drawn as part of the Continuum, it's the Continuum's: a move of the stage's own,
+    /// begun by laying it out before it was, no longer counts.
+    private var destination: Camera { sharedCamera ?? cameraEasing?.to ?? camera }
 
     /// The camera now, for tests and overlays.
     public var currentCamera: Camera { camera }
@@ -949,7 +1022,7 @@ public final class PipelineStage {
         guard let tile = tiles[key] else { return false }
         selection = [key]
         let middle = CGPoint(x: tile.frame.minX + tile.size.width / 2, y: tile.frame.minY + tile.frame.height / 2)
-        let target = Camera(center: middle, scale: min(max((cameraEasing?.to ?? camera).scale, 1), Camera.maximumScale))
+        let target = destination.moved(to: middle, scale: min(max(destination.scale, 1), Camera.maximumScale))
         cameraMoved = true
         move(to: target)
         return true
@@ -964,7 +1037,7 @@ public final class PipelineStage {
     /// Where a tile's face is shown, in view points.
     public func viewFrame(of key: String) -> CGRect? {
         guard let tile = tiles[key] else { return nil }
-        return camera.viewRect(CGRect(origin: tile.frame.origin, size: tile.size), in: viewSize)
+        return camera.viewRect(CGRect(origin: tile.frame.origin, size: tile.size), standing: height(of: key), in: viewSize)
     }
 
     /// Tiles and wires for VoiceOver, with what each is doing.
@@ -1160,13 +1233,13 @@ public final class PipelineStage {
     /// Eases the view just enough to bring a tile into sight, at the same zoom.
     public func reveal(_ key: String) {
         guard let tile = tiles[key], viewSize.width > 0 else { return }
-        let target = cameraEasing?.to ?? camera
+        let target = destination
         let face = CGRect(origin: tile.frame.origin, size: tile.size)
         let shown = target.viewRect(face, in: viewSize)
         let room = CGRect(origin: .zero, size: viewSize).insetBy(dx: 24, dy: 24)
         guard !room.contains(shown) else { return }
         cameraMoved = true
-        move(to: Camera(center: CGPoint(x: face.midX, y: face.midY), scale: target.scale))
+        move(to: target.moved(to: CGPoint(x: face.midX, y: face.midY), scale: target.scale))
     }
 
     /// Asks for the text beside the canvas, scrolled to `key`'s line.
@@ -1297,7 +1370,7 @@ public final class PipelineStage {
     /// The probe mark or real message drawn nearest `point`, in view points, if one is close enough to click.
     public func tracer(at point: CGPoint) -> (probe: UUID, message: String?)? {
         let world = camera.worldPoint(point, in: viewSize)
-        let reach = 7 / camera.scale + 1
+        let reach = 7 / scale(at: world) + 1
         var best: (OpenedMessage, CGFloat)?
         for drawn in drawnTracers {
             let distance = hypot(drawn.position.x - world.x, drawn.position.y - world.y)

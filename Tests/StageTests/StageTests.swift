@@ -266,10 +266,10 @@ struct CameraTests {
 
     @Test func fittingShowsAllOfIt() {
         let rect = CGRect(x: 0, y: 0, width: 2000, height: 300)
-        let camera = Camera.fitting(rect, in: size)
+        let camera = Camera().fitting(rect, in: size)
         let shown = camera.viewRect(rect, in: size)
         #expect(shown.minX >= 0 && shown.maxX <= size.width && shown.minY >= 0 && shown.maxY <= size.height)
-        #expect(Camera.fitting(CGRect(x: 0, y: 0, width: 10, height: 10), in: size).scale == 1.5, "small things aren't blown up")
+        #expect(Camera().fitting(CGRect(x: 0, y: 0, width: 10, height: 10), in: size).scale == 1.5, "small things aren't blown up")
     }
 
     @Test func easingStartsFastAndSettles() {
@@ -290,6 +290,17 @@ struct GeometryTests {
         #expect(right > 0 && left < 0)
         #expect(shape.contains(CGPoint(x: (left + right) / 2, y: 0), size: size))
         #expect(!shape.contains(CGPoint(x: right + 5, y: 0), size: size))
+    }
+
+    /// The triangles' edges run to their corners, as they're drawn.
+    @Test func trianglesNarrowToTheirPoints() {
+        let size = CGSize(width: 60, height: 50)
+        for y in [-25, 25] as [CGFloat] {
+            #expect(TileShape.send.rightEdge(atY: y, size: size) == -30)
+            #expect(TileShape.receive.leftEdge(atY: y, size: size) == 30)
+        }
+        #expect(TileShape.send.rightEdge(atY: 12.5, size: size) == 0)
+        #expect(!TileShape.send.contains(CGPoint(x: 0, y: 20), size: size) && TileShape.send.contains(CGPoint(x: -25, y: 20), size: size))
     }
 
     @Test func wiresLeaveAndArriveLevel() {

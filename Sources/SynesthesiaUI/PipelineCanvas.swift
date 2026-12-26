@@ -5,12 +5,12 @@ import MeepClient
 import Stage
 import SwiftUI
 
-/// Makes the view that draws the Continuum's stage. Each platform supplies its own (on the Mac a Metal view) through the
-/// environment, so this package stays free of AppKit and UIKit (design, section 9: `CanvasSurface`).
+/// Makes the view that draws what a window shows, in the style it says. Each platform supplies its own (on the Mac, Metal
+/// views) through the environment, so this package stays free of AppKit and UIKit (design, section 9: `CanvasSurface`).
 public struct CanvasSurfaceProvider {
-    public let make: @MainActor (ContinuumStage) -> AnyView
+    public let make: @MainActor (VisualizationHost) -> AnyView
 
-    public init(make: @escaping @MainActor (ContinuumStage) -> AnyView) {
+    public init(make: @escaping @MainActor (VisualizationHost) -> AnyView) {
         self.make = make
     }
 }
@@ -22,13 +22,14 @@ extension EnvironmentValues {
 }
 
 extension FocusedValues {
-    /// The canvas in the focused window, for the View menu's zoom commands.
-    @Entry public var continuumStage: ContinuumStage?
+    /// What the focused window shows and how, for the View menu.
+    @Entry public var views: VisualizationHost?
 }
 
 /// The Continuum drawn live, in one zoom from the mesh of hosts to a pipeline's tiles. Hovering shows the numbers
 /// behind what's drawn: a tile's or wire's, a pipeline's roll-up, or a host's.
 struct ContinuumCanvas: View {
+    let views: VisualizationHost
     let canvas: ContinuumStage
     @Environment(\.canvasSurface) private var surface
     @Environment(\.workspace) private var workspace
@@ -44,14 +45,14 @@ struct ContinuumCanvas: View {
             }
             content
         }
-        .focusedSceneValue(\.continuumStage, canvas)
+        .focusedSceneValue(\.views, views)
     }
 
     private var content: some View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
                 if let surface {
-                    surface.make(canvas)
+                    surface.make(views)
                 } else {
                     ContentUnavailableView("No canvas here", systemImage: "square.dashed",
                                            description: Text("This platform has no canvas yet."))
@@ -73,15 +74,18 @@ struct ContinuumCanvas: View {
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .bottomTrailing) { ZoomButtons(canvas: canvas).padding(10) }
+            .overlay(alignment: .bottomTrailing) {
+                HStack(spacing: 6) {
+                    if views.style == .city { AttitudeButtons(views: views) }
+                    StyleButtons(views: views)
+                    ZoomButtons(canvas: views.showing)
+                }
+                .padding(10)
+            }
             .overlay(alignment: .bottomLeading) {
                 if let editor, editor.canEdit, !editor.showsPalette, canvas.level == .pipeline {
                     Button { editor.showsPalette = true } label: { Image(systemName: "plus") }
-                        .buttonStyle(.borderless)
-                        .padding(6)
-                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.12)))
-                        .environment(\.colorScheme, .dark)
+                        .canvasControlStyle()
                         .help("Show the verbs, to drag onto a tile, a wire or the background")
                         .accessibilityLabel("Show the Verbs")
                         .padding(10)
@@ -95,9 +99,15 @@ struct ContinuumCanvas: View {
                 .padding(10)
             }
             .overlay(alignment: .top) {
-                if let notice = editor?.notice {
-                    CanvasNotice(notice: notice) { editor?.dismissNotice() }.padding(10)
+                VStack(spacing: 6) {
+                    if let problem = views.cityProblem {
+                        CanvasNotice(text: problem, isProblem: true) { views.cityProblem = nil }
+                    }
+                    if let notice = editor?.notice {
+                        CanvasNotice(text: notice.text, isProblem: notice.isProblem) { editor?.dismissNotice() }
+                    }
                 }
+                .padding(10)
             }
         }
     }
@@ -183,7 +193,7 @@ struct DesignAdviceList: View {
 }
 
 struct ZoomButtons: View {
-    let canvas: ContinuumStage
+    let canvas: any Visualization
 
     var body: some View {
         HStack(spacing: 2) {
@@ -194,11 +204,7 @@ struct ZoomButtons: View {
             Button { canvas.step(zoomingIn: true) } label: { Image(systemName: "plus.magnifyingglass") }
                 .help("Zoom in (⌘=)")
         }
-        .buttonStyle(.borderless)
-        .padding(6)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.12)))
-        .environment(\.colorScheme, .dark)
+        .canvasControlStyle()
     }
 }
 

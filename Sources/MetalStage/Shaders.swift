@@ -1,10 +1,87 @@
+/// What the stage's renderers share in Metal: a tile's outline as a signed distance, and drawing and layering with
+/// distances. It goes after `metal_stdlib` in a renderer's own shaders, which bring their own idea of a pixel's size.
+package let shapeShaderSource = #"""
+float4 premultiply(float3 rgb, float a) { return float4(rgb * a, a); }
+float4 over(float4 below, float4 above) { return above + below * (1 - above.a); }
+
+float sdRoundBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float sdTriangle(float2 p, float2 p0, float2 p1, float2 p2) {
+    float2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+    float2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
+    float2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+    float2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+    float2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+    float s = sign(e0.x * e2.y - e0.y * e2.x);
+    float2 d = min(min(float2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                       float2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                       float2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+    return -sqrt(d.x) * sign(d.y);
+}
+
+/// The tile's outline as a signed distance, negative inside. Triangles are shrunk toward their middle, then grown
+/// back round, so their corners are rounded and their size stays the same.
+float sdShape(float2 p, int shape, float2 h, float cornerRadius, float triangleCornerRadius) {
+    if (shape == 0) return sdRoundBox(p, h, min(cornerRadius, min(h.x, h.y)));
+    if (shape == 1) return length(p) - h.x;
+    float2 a, b, c;
+    if (shape == 2) { a = float2(-h.x, -h.y); b = float2(h.x, -h.y); c = float2(0, h.y); }
+    else if (shape == 3) { a = float2(-h.x, -h.y); b = float2(h.x, 0); c = float2(-h.x, h.y); }
+    else { a = float2(h.x, -h.y); b = float2(-h.x, 0); c = float2(h.x, h.y); }
+    float la = length(b - c), lb = length(c - a), lc = length(a - b);
+    float perimeter = la + lb + lc;
+    float2 middle = (a * la + b * lb + c * lc) / perimeter;
+    float area = abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) * 0.5;
+    float inradius = area / (perimeter * 0.5);
+    float corner = min(triangleCornerRadius, inradius * 0.6);
+    float k = (inradius - corner) / inradius;
+    a = middle + (a - middle) * k; b = middle + (b - middle) * k; c = middle + (c - middle) * k;
+    return sdTriangle(p, a, b, c) - corner;
+}
+
+float fill(float d, float px) { return clamp(0.5 - d / px, 0.0, 1.0); }
+
+/// A padlock `s` high, centred on the origin: a rounded body, and a shackle of a ring's top half and two legs.
+float sdLock(float2 p, float s) {
+    float body = sdRoundBox(p - float2(0, 0.22 * s), float2(0.42 * s, 0.28 * s), 0.07 * s);
+    float2 q = p - float2(0, -0.08 * s);
+    float r = 0.24 * s;
+    float shackle = q.y <= 0 ? abs(length(q) - r) : length(float2(abs(abs(q.x) - r), max(q.y - 0.1 * s, 0.0)));
+    return min(body, shackle - 0.065 * s);
+}
+
+/// Where a lock sits on a tile's face: its middle, or a triangle's, which is a third of the way from its wide side.
+float2 lockCentre(int shape, float2 h) {
+    if (shape == 2) return float2(0, -h.y / 3);
+    if (shape == 3) return float2(-h.x / 3, 0);
+    if (shape == 4) return float2(h.x / 3, 0);
+    return float2(0);
+}
+float stroke(float d, float width, float px) { return clamp(0.5 - (abs(d) - width * 0.5) / px, 0.0, 1.0); }
+
+/// Where along a tile's outline `p` is, for cutting it into dashes: a coordinate that runs along every edge of the shape, so
+/// no edge comes out solid. World units.
+float dashPlace(float2 p, int shape, float2 h) {
+    if (shape == 1) return atan2(p.y, p.x) * h.x;
+    if (shape == 2) return abs(p.x) - p.y;
+    if (shape == 3) return p.x - abs(p.y);
+    if (shape == 4) return p.x + abs(p.y);
+    return p.x - p.y;
+}
+"""#
+
 /// The stage's shaders, compiled when the renderer starts, since SwiftPM doesn't build Metal files.
 ///
 /// Everything is drawn as instanced quads in world units, shaped in the fragment shader by signed distances, so
 /// outlines stay crisp at every zoom. Colours come in straight and go out premultiplied.
-let stageShaderSource = #"""
+let stageShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
+
+""" + shapeShaderSource + particleShaderSource + glyphShaderSource + #"""
 
 struct Uniforms {
     float2 viewSize;      // points
@@ -24,9 +101,6 @@ float4 toClip(float2 world, constant Uniforms& u) {
 
 /// World units in a pixel.
 float pixel(constant Uniforms& u) { return 1.0 / (u.scale * u.pixelScale); }
-
-float4 premultiply(float3 rgb, float a) { return float4(rgb * a, a); }
-float4 over(float4 below, float4 above) { return above + below * (1 - above.a); }
 
 // MARK: Background: the theme's colour, a starfield travelling toward the viewer, and a faint grid of dots that
 // thins out as you zoom out.
@@ -198,42 +272,8 @@ vertex TileOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], con
     return out;
 }
 
-float sdRoundBox(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-
-float sdTriangle(float2 p, float2 p0, float2 p1, float2 p2) {
-    float2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
-    float2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
-    float2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
-    float2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
-    float2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
-    float s = sign(e0.x * e2.y - e0.y * e2.x);
-    float2 d = min(min(float2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
-                       float2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
-                       float2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
-    return -sqrt(d.x) * sign(d.y);
-}
-
-/// The tile's outline as a signed distance, negative inside. Triangles are shrunk toward their middle, then grown
-/// back round, so their corners are rounded and their size stays the same.
 float sdShape(float2 p, int shape, float2 h, constant TileLook& look) {
-    if (shape == 0) return sdRoundBox(p, h, min(look.cornerRadius, min(h.x, h.y)));
-    if (shape == 1) return length(p) - h.x;
-    float2 a, b, c;
-    if (shape == 2) { a = float2(-h.x, -h.y); b = float2(h.x, -h.y); c = float2(0, h.y); }
-    else if (shape == 3) { a = float2(-h.x, -h.y); b = float2(h.x, 0); c = float2(-h.x, h.y); }
-    else { a = float2(h.x, -h.y); b = float2(-h.x, 0); c = float2(h.x, h.y); }
-    float la = length(b - c), lb = length(c - a), lc = length(a - b);
-    float perimeter = la + lb + lc;
-    float2 middle = (a * la + b * lb + c * lc) / perimeter;
-    float area = abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) * 0.5;
-    float inradius = area / (perimeter * 0.5);
-    float corner = min(look.triangleCornerRadius, inradius * 0.6);
-    float k = (inradius - corner) / inradius;
-    a = middle + (a - middle) * k; b = middle + (b - middle) * k; c = middle + (c - middle) * k;
-    return sdTriangle(p, a, b, c) - corner;
+    return sdShape(p, shape, h, look.cornerRadius, look.triangleCornerRadius);
 }
 
 /// The tile with its side: the face swept down by its depth.
@@ -243,36 +283,6 @@ float sdBody(float2 p, int shape, float2 h, float depth, constant TileLook& look
         d = min(d, sdShape(p - float2(0, depth * float(step) / 6.0), shape, h, look));
     }
     return d;
-}
-
-float fill(float d, float px) { return clamp(0.5 - d / px, 0.0, 1.0); }
-
-/// A padlock `s` high, centred on the origin: a rounded body, and a shackle of a ring's top half and two legs.
-float sdLock(float2 p, float s) {
-    float body = sdRoundBox(p - float2(0, 0.22 * s), float2(0.42 * s, 0.28 * s), 0.07 * s);
-    float2 q = p - float2(0, -0.08 * s);
-    float r = 0.24 * s;
-    float shackle = q.y <= 0 ? abs(length(q) - r) : length(float2(abs(abs(q.x) - r), max(q.y - 0.1 * s, 0.0)));
-    return min(body, shackle - 0.065 * s);
-}
-
-/// Where a lock sits on a tile's face: its middle, or a triangle's, which is a third of the way from its wide side.
-float2 lockCentre(int shape, float2 h) {
-    if (shape == 2) return float2(0, -h.y / 3);
-    if (shape == 3) return float2(-h.x / 3, 0);
-    if (shape == 4) return float2(h.x / 3, 0);
-    return float2(0);
-}
-float stroke(float d, float width, float px) { return clamp(0.5 - (abs(d) - width * 0.5) / px, 0.0, 1.0); }
-
-/// Where along a tile's outline `p` is, for cutting it into dashes: a coordinate that runs along every edge of the shape, so
-/// no edge comes out solid. World units.
-float dashPlace(float2 p, int shape, float2 h) {
-    if (shape == 1) return atan2(p.y, p.x) * h.x;
-    if (shape == 2) return abs(p.x) - p.y;
-    if (shape == 3) return p.x - abs(p.y);
-    if (shape == 4) return p.x + abs(p.y);
-    return p.x - p.y;
 }
 
 fragment float4 tile_shadow_fragment(TileOut in [[stage_in]], constant Uniforms& u [[buffer(0)]],
@@ -411,28 +421,6 @@ fragment float4 wire_fragment(SegmentOut in [[stage_in]], constant Uniforms& u [
 
 // MARK: Particles: single ones placed by the CPU, and streams placed here from a path, a spacing and a phase.
 
-struct Particle {
-    float4 color;
-    float2 position;
-    float2 direction;
-    float size;
-    int style;          // 0 message, 1 rate, 2 fading
-    float fade;
-    float padding;
-};
-
-struct Stream {
-    float4 color;
-    int pointStart;
-    int pointCount;
-    int firstInstance;
-    int style;
-    float spacing;
-    float phase;
-    float size;
-    float length;
-};
-
 struct ParticleOut {
     float4 position [[position]];
     float2 local;       // along and across, world units, from its middle
@@ -441,89 +429,34 @@ struct ParticleOut {
     int style [[flat]];
 };
 
-ParticleOut placeParticle(uint vid, float2 position, float2 direction, float size, int style, float4 color,
-                          constant Uniforms& u) {
-    float px = pixel(u);
-    float radius = max(size, 0.9 * px);
-    float2 extent = style == 1 ? float2(radius * 4.0, radius * 1.6) : float2(radius * 3.2, radius * 3.2);
-    float2 c = corners[vid] * 2 - 1;
-    float2 local = c * extent;
-    float2 normal = float2(-direction.y, direction.x);
+ParticleOut placeParticle(uint vid, Particle p, constant Uniforms& u) {
+    float radius = max(p.size, 0.9 * pixel(u));
+    float2 local = (corners[vid] * 2 - 1) * particleExtent(p.style, radius);
+    float2 normal = float2(-p.direction.y, p.direction.x);
     ParticleOut out;
-    out.position = toClip(position + direction * local.x + normal * local.y, u);
+    out.position = toClip(p.position + p.direction * local.x + normal * local.y, u);
     out.local = local;
-    out.color = color;
+    out.color = p.color;
     out.size = radius;
-    out.style = style;
+    out.style = p.style;
     return out;
 }
 
 vertex ParticleOut particle_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
                                    constant Particle* particles [[buffer(1)]]) {
-    Particle p = particles[iid];
-    return placeParticle(vid, p.position, p.direction, p.size, p.style, p.color, u);
+    return placeParticle(vid, particles[iid], u);
 }
 
 vertex ParticleOut stream_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
                                  constant Stream* streams [[buffer(1)]], constant float4* points [[buffer(2)]]) {
-    // The stream this particle belongs to: the last whose first instance is at or before it.
-    int low = 0, high = u.count - 1;
-    while (low < high) {
-        int middle = (low + high + 1) / 2;
-        if (streams[middle].firstInstance <= int(iid)) low = middle; else high = middle - 1;
-    }
-    Stream s = streams[low];
-    float along = s.phase + float(int(iid) - s.firstInstance) * s.spacing;
-    ParticleOut out;
-    if (along > s.length || s.pointCount < 2) {
-        out.position = float4(2, 2, 2, 1);
-        out.local = float2(0); out.color = float4(0); out.size = 0; out.style = 0;
-        return out;
-    }
-    // The segment of the path it's on.
-    int first = s.pointStart, last = s.pointStart + s.pointCount - 1;
-    while (last - first > 1) {
-        int middle = (first + last) / 2;
-        if (points[middle].z <= along) first = middle; else last = middle;
-    }
-    float4 a = points[first], b = points[last];
-    float span = max(b.z - a.z, 0.0001);
-    float t = clamp((along - a.z) / span, 0.0, 1.0);
-    float2 position = mix(a.xy, b.xy, t);
-    float2 direction = normalize(b.xy - a.xy + float2(0.00001, 0));
-    float4 color = s.color;
-    if (s.style == 2) color.a *= 1.0 - along / max(s.length, 1.0);
-    // Fade in and out at the ends, so particles don't pop.
-    color.a *= smoothstep(0.0, 6.0, along) * smoothstep(0.0, 6.0, s.length - along);
-    return placeParticle(vid, position, direction, s.size, s.style, color, u);
+    Particle p = streamed(int(iid), streams, u.count, points);
+    ParticleOut out = placeParticle(vid, p, u);
+    if (p.size <= 0) out.position = float4(2, 2, 2, 1);
+    return out;
 }
 
 fragment float4 particle_fragment(ParticleOut in [[stage_in]], constant Uniforms& u [[buffer(0)]]) {
-    float px = pixel(u);
-    float r = in.size;
-    float alpha;
-    if (in.style == 1) {
-        // A streak, brightest at its head.
-        float halfLength = r * 2.6;
-        float along = clamp(in.local.x, -halfLength, halfLength);
-        float d = length(float2(in.local.x - along, in.local.y));
-        float core = clamp(0.5 - (d - r * 0.75) / px, 0.0, 1.0);
-        float head = 0.25 + 0.75 * (along + halfLength) / (2 * halfLength);
-        alpha = core * head;
-    } else if (in.style == 3) {
-        // A real message: a ring round a bright core, with a glow, unlike the dots and streaks counts make.
-        float d = length(in.local);
-        float ring = clamp(0.5 - (abs(d - r) - max(r * 0.18, 0.6 * px)) / px, 0.0, 1.0);
-        float core = clamp(0.5 - (d - r * 0.38) / px, 0.0, 1.0);
-        float halo = exp(-(d * d) / (r * r * 2.5)) * 0.35;
-        alpha = max(max(ring, core), halo);
-    } else {
-        float d = length(in.local);
-        float core = clamp(0.5 - (d - r) / px, 0.0, 1.0);
-        float halo = in.style == 0 ? exp(-(d * d) / (r * r * 3.2)) * 0.5 : 0.0;
-        alpha = max(core, halo);
-    }
-    return premultiply(in.color.rgb, in.color.a * alpha);
+    return premultiply(in.color.rgb, in.color.a * particleAlpha(in.local, in.style, in.size, pixel(u)));
 }
 
 // MARK: Regions: the plates hosts and pipelines sit on when the Continuum is drawn whole, rounded rectangles (or
@@ -588,18 +521,6 @@ fragment float4 region_fragment(RegionOut in [[stage_in]], constant Uniforms& u 
 
 // MARK: Text, from a glyph atlas of signed distances.
 
-struct Glyph {
-    float4 color;
-    float2 origin;      // world, top left
-    float2 size;        // world
-    float2 uvMin;
-    float2 uvMax;
-    float pixelsPerTexel;
-    float spread;       // texels
-    float padding0;
-    float padding1;
-};
-
 struct GlyphOut {
     float4 position [[position]];
     float2 uv;
@@ -623,9 +544,7 @@ vertex GlyphOut glyph_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], c
 
 fragment float4 glyph_fragment(GlyphOut in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
-    float sampled = atlas.sample(linear, in.uv).r;
-    float distance = (sampled - 0.5) * 2.0 * in.spread * in.pixelsPerTexel;
-    float alpha = clamp(distance + 0.5, 0.0, 1.0);
+    float alpha = glyphCoverage(atlas.sample(linear, in.uv).r, in.spread, in.pixelsPerTexel);
     return premultiply(in.color.rgb, in.color.a * alpha);
 }
 """#

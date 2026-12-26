@@ -29,17 +29,21 @@ public struct Theme: Sendable, Equatable, Codable {
     public var taps: TapLook
     /// What's drawn where messages cross the pipeline's edge.
     public var edges: EdgeLook
+    /// What only the City view draws, seen at a tilt: how tall things stand, the light and the ground.
+    public var city: CityLook
     /// Whether tiles are arranged as their text is written, which Meep2's drawings share, or to cross the fewest wires.
     public var arrangement: LayeredLayout.Arrangement
 
     public init(
         name: String, canvas: Canvas, starfield: Starfield, roles: Roles, colors: Colors, tiles: Tiles, wires: Wires,
         particles: Particles, labels: Labels, continuum: ContinuumLook = .standard, flows: FlowLook = .standard,
-        groups: GroupLook = .standard, taps: TapLook = .standard, edges: EdgeLook = .standard, arrangement: LayeredLayout.Arrangement = .written
+        groups: GroupLook = .standard, taps: TapLook = .standard, edges: EdgeLook = .standard, city: CityLook = .standard,
+        arrangement: LayeredLayout.Arrangement = .written
     ) {
         self.arrangement = arrangement
         self.taps = taps
         self.edges = edges
+        self.city = city
         self.continuum = continuum
         self.flows = flows
         self.groups = groups
@@ -375,6 +379,11 @@ public struct FlowLook: Sendable, Equatable, Codable {
     public func width(for rate: Double) -> Float {
         min(widest, width + 1.1 * Float(log10(1 + max(rate, 0))))
     }
+
+    /// How busy `rate` is, from 0 to 1, as its width says it.
+    public func busyness(for rate: Double) -> Double {
+        widest > width ? Double((self.width(for: rate) - width) / (widest - width)) : 0
+    }
 }
 
 /// How a Raft group looks: what joins its members, and their copies of the pipelines they share. A colour of its own, and
@@ -453,6 +462,111 @@ public struct EdgeLook: Sendable, Equatable, Codable {
     )
 }
 
+/// How the Continuum looks as a city, seen at a tilt: tiles stand as tall as their queues are long, and flows between hosts
+/// arc over the ground. The flat view draws none of it. Lengths are in world units.
+public struct CityLook: Sendable, Equatable, Codable {
+    /// How tall a tile stands with nothing waiting at it, and at most.
+    public var baseHeight: CGFloat
+    public var tallest: CGFloat
+    /// How many messages waiting make a tile as tall as it gets.
+    public var fullQueue: Double
+    /// How long a height takes to change, in seconds.
+    public var heightSeconds: Double
+    /// How long the line round a new storey glows, in seconds.
+    public var storeyGlowSeconds: Double
+    /// How high a flow between hosts rises, as a share of its length: one that carries little, and one as busy as they're
+    /// drawn, so busy ones stand out and those that cross come apart.
+    public var quietLift: CGFloat
+    public var busyLift: CGFloat
+    /// How far up a message that has expired goes from a tile's roof, like smoke, before it's gone.
+    public var smokeRise: CGFloat
+    /// How much brighter than the plate behind it a label is, at least, as a ratio of contrast: 4.5 is what's asked of small
+    /// text for it to be easy to read.
+    public var labelContrast: Float
+    public var tiles: Surface
+    public var light: Light
+    public var ground: Ground
+    public var tilt: Tilt
+
+    /// What tiles are made of: the background's colour, turned toward their own by these shares, from 0 to 1.
+    public struct Surface: Sendable, Equatable, Codable {
+        public var face: Float
+        public var side: Float
+        /// How strongly the line round a tile's foot is drawn, from 0 to 1, and those between its storeys: one for each
+        /// ten times as many messages waiting (``CityLook/storey``).
+        public var footOpacity: Float
+        public var storeyOpacity: Float
+    }
+
+    /// The sun, and the light that comes from everywhere.
+    public struct Light: Sendable, Equatable, Codable {
+        public var color: StageColor
+        /// Which way on the ground it comes from, clockwise from up the page, and how high in the sky it is, in radians.
+        public var bearing: CGFloat
+        public var elevation: CGFloat
+        /// Its share of the light on a face turned to it; the rest comes from everywhere.
+        public var strength: Float
+    }
+
+    /// The ground, its grid, and how it fades into the background far off.
+    public struct Ground: Sendable, Equatable, Codable {
+        /// Lighter than the flat view's background, so shadows show on it.
+        public var color: StageColor
+        public var grid: StageColor
+        public var gridSpacing: CGFloat
+        /// Where it starts to fade and where it's gone, in multiples of how far the middle of the view is from the camera.
+        public var fadeFrom: CGFloat
+        public var fadeTo: CGFloat
+    }
+
+    /// How far the view tilts by itself as it zooms in: flat until one zoom, then easing over to its most at another.
+    public struct Tilt: Sendable, Equatable, Codable {
+        /// The zooms, as ``Camera/scale``.
+        public var from: CGFloat
+        public var to: CGFloat
+        /// In radians.
+        public var most: CGFloat
+
+        /// The tilt at a zoom. It goes by the zoom's logarithm, so each step in tilts it as evenly as the last.
+        public func pitch(atScale scale: CGFloat) -> CGFloat {
+            guard scale > from, to > from else { return 0 }
+            let t = min(log(scale / from) / log(to / from), 1)
+            return most * t * t * (3 - 2 * t)
+        }
+    }
+
+    public static let standard = CityLook(
+        baseHeight: 10, tallest: 130, fullQueue: 100_000, heightSeconds: 1, storeyGlowSeconds: 1.6, quietLift: 0.08, busyLift: 0.24, smokeRise: 45, labelContrast: 4.5,
+        tiles: Surface(face: 0.2, side: 0.3, footOpacity: 0.25, storeyOpacity: 0.4),
+        light: Light(color: StageColor(hex: 0xFFF4E2), bearing: -40 * .pi / 180, elevation: 52 * .pi / 180, strength: 0.65),
+        ground: Ground(color: StageColor(hex: 0x2E333E), grid: StageColor(hex: 0x23262E), gridSpacing: 120, fadeFrom: 2.5, fadeTo: 7),
+        tilt: Tilt(from: 0.12, to: 0.9, most: 52 * .pi / 180)
+    )
+
+    /// How tall a tile stands with `queued` messages waiting: by their logarithm, so ten times the queue is a step taller,
+    /// and one queue of a million doesn't dwarf the rest.
+    public func height(queued: Int64) -> CGFloat {
+        guard queued > 0, fullQueue > 0 else { return baseHeight }
+        return baseHeight + (tallest - baseHeight) * CGFloat(min(log10(1 + Double(queued)) / log10(1 + fullQueue), 1))
+    }
+
+    /// How much taller each ten times as many messages make a tile, above its base: a storey.
+    public var storey: CGFloat { fullQueue > 0 ? (tallest - baseHeight) / log10(1 + fullQueue) : 0 }
+
+    /// What a colour made to lie on `background`, as a plate's or a casing's is, becomes on this ground: one as dark as the
+    /// background is as much lighter as the ground is, and brighter ones less so, since they stand out anyway.
+    public func onGround(_ color: StageColor, over background: StageColor) -> StageColor {
+        func room(above color: StageColor) -> Float { 1 - max(color.x, color.y, color.z) }
+        let share = min(room(above: color) / max(room(above: background), 0.01), 1)
+        return (color + (ground.color - background).with(alpha: 0) * share).clamped(lowerBound: .zero, upperBound: .one)
+    }
+
+    /// How high the middle of a flow between hosts rises, by its length and how busy it is, from 0 to 1.
+    public func lift(length: CGFloat, busy: Double) -> CGFloat {
+        length * (quietLift + (busyLift - quietLift) * CGFloat(min(max(busy, 0), 1)))
+    }
+}
+
 // MARK: The standard theme
 
 extension Theme {
@@ -509,6 +623,18 @@ extension Theme {
             smallestTitle: 4.5, smallestDetail: 5.5
         )
     )
+
+    /// A line's colour on the city's ground. The dull ones, of wires, of errors' wires and of what's stopped, would sink
+    /// into it, so they're lighter as it is; those that mean something by their colour, as a Tap's does, keep it.
+    public func onCityGround(line color: StageColor) -> StageColor {
+        let dull = [wires.color, wires.errorColor, colors.dimmed].contains { $0.with(alpha: 0) == color.with(alpha: 0) }
+        return dull ? city.onGround(color, over: canvas.background) : color
+    }
+
+    /// A label's colour on the city's plates, whose lighter ground leaves less contrast: lightened as far as it takes.
+    public func onCityGround(text color: StageColor) -> StageColor {
+        color.lightened(toContrast: city.labelContrast, with: city.onGround(continuum.districtFill, over: canvas.background))
+    }
 
     /// What decides where tiles go: when it changes, the pipeline is laid out again.
     var layoutMetrics: LayoutMetrics {

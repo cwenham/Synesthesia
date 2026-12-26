@@ -21,6 +21,8 @@ struct SynesthesiaApp: App {
     @AppStorage("showsClaude") private var showsClaude = false
     @AppStorage(SettingsTab.key) private var settingsTab = SettingsTab.canvas.rawValue
     @AppStorage(CanvasLook.starfieldKey) private var showsStarfield = true
+    @AppStorage("viewStyle") private var viewStyle = ViewStyle.flat
+    @AppStorage("cityTilt") private var cityTilt = ViewTilt.withZoom
 
     init() {
         // Writing to a tunnel or language server that has ended fails rather than ending the app.
@@ -31,14 +33,23 @@ struct SynesthesiaApp: App {
         AppModel.shared.showSimulatedHost(UserDefaults.standard.object(forKey: "showsSimulatedHost") as? Bool ?? true)
         AppModel.shared.workspace.showsText = UserDefaults.standard.bool(forKey: "showsText")
         AppModel.shared.workspace.showsClaude = UserDefaults.standard.bool(forKey: "showsClaude")
-        // The canvas's look, with the person's settings, and still stars when the system asks for less motion.
-        CanvasLook.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let views = AppModel.shared.workspace.views
+        views.tilt = UserDefaults.standard.string(forKey: "cityTilt").flatMap(ViewTilt.init) ?? .withZoom
+        views.style = UserDefaults.standard.string(forKey: "viewStyle").flatMap(ViewStyle.init) ?? .flat
+        // The canvas's look, with the person's settings, and still stars and no swooping when the system asks for less motion.
+        Self.followReducedMotion()
         CanvasLook.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { CanvasLook.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+            MainActor.assumeIsolated { Self.followReducedMotion() }
         }
+    }
+
+    private static func followReducedMotion() {
+        let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        CanvasLook.reducesMotion = reduces
+        AppModel.shared.workspace.views.reducesMotion = reduces
     }
 
     var body: some Scene {
@@ -55,6 +66,8 @@ struct SynesthesiaApp: App {
                 .onChange(of: showsSimulatedHost) { _, shows in model.showSimulatedHost(shows) }
                 .onChange(of: model.workspace.showsText) { _, shows in showsText = shows }
                 .onChange(of: model.workspace.showsClaude) { _, shows in showsClaude = shows }
+                .onChange(of: model.workspace.views.style) { _, style in viewStyle = style }
+                .onChange(of: model.workspace.views.tilt) { _, tilt in cityTilt = tilt }
         }
         .defaultLaunchBehavior(.presented)
         .commands {
@@ -65,6 +78,8 @@ struct SynesthesiaApp: App {
                 Toggle("Show Claude", isOn: Binding(get: { model.workspace.showsClaude }, set: { model.workspace.showsClaude = $0 }))
                     .keyboardShortcut("c", modifiers: [.command, .option])
                 Toggle("Show Starfield", isOn: $showsStarfield)
+                Divider()
+                StyleCommands()
                 Divider()
                 ZoomCommands()
             }
@@ -146,9 +161,35 @@ struct TextCommands: View {
     }
 }
 
+/// Flat or City in the focused window, and how the City tilts and turns.
+struct StyleCommands: View {
+    @FocusedValue(\.views) private var views
+
+    var body: some View {
+        ForEach(ViewStyle.allCases, id: \.self) { style in
+            Toggle(style.title, isOn: Binding(get: { views?.style == style }, set: { _ in views?.style = style }))
+                .keyboardShortcut(style == .flat ? "1" : "2", modifiers: .command)
+                .disabled(views == nil)
+        }
+        if let views {
+            Group {
+                TiltPicker(views: views)
+                Button("Turn Left") { views.turn(clockwise: false) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button("Turn Right") { views.turn(clockwise: true) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                Button("Face Up the Page") { views.faceUp() }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            }
+            .disabled(views.style != .city)
+        }
+    }
+}
+
 /// Zooming the canvas in the focused window.
 struct ZoomCommands: View {
-    @FocusedValue(\.continuumStage) private var canvas
+    @FocusedValue(\.views) private var views
+    private var canvas: (any Visualization)? { views?.showing }
 
     var body: some View {
         Button("Zoom In") { canvas?.step(zoomingIn: true) }
@@ -160,7 +201,7 @@ struct ZoomCommands: View {
         Button("Zoom to Fit") { canvas?.fit() }
             .keyboardShortcut("0", modifiers: .command)
             .disabled(canvas == nil)
-        Button("Show Every Host") { canvas?.show(nil) }
+        Button("Show Every Host") { canvas?.show(ViewFocus(), animated: true) }
             .keyboardShortcut("0", modifiers: [.command, .shift])
             .disabled(canvas == nil)
     }
