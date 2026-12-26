@@ -123,12 +123,12 @@ final class AppViewer: Viewer {
         }
     }
 
-    var canvas: ContinuumStage? { workspace.canvas }
+    var visualization: (any Visualization)? { workspace.visualization }
 
     /// The canvas as it's drawn now. A window that's covered doesn't draw, so a canvas that hasn't been drawn yet is
     /// drawn here, at the size of the window's canvas when it's known.
     func canvasImage() -> CGImage? {
-        let canvas = workspace.canvas
+        let canvas = workspace.visualization
         guard let renderer = MacCanvas.renderer else { return nil }
         let size = canvas.currentViewSize.width > 0 ? canvas.currentViewSize : CGSize(width: 1400, height: 860)
         let snapshot = canvas.frame(at: CACurrentMediaTime(), viewSize: size)

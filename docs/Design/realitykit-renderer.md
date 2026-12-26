@@ -91,6 +91,15 @@ In `Stage`, with nothing RealityKit-specific:
 - **`Easing<Camera>`** eases pitch and heading too, with the heading taking the short way round.
 - **`StageRenderer` (Metal) is unchanged.** The flat view keeps the pitch at 0.
 
+**Done 26 December 2026.** `Camera` does all of it, in `Stage`; nothing in the app tilts it yet.
+
+- **Flat, every caller gets the same numbers to the last bit,** by the same arithmetic as before. Tests check it across scales.
+- **`worldPoint` above the horizon** gives the furthest ground the camera sees that way (8 times its distance from the middle). `ray(through:in:)` gives a line that never meets the ground there, which is what `hit(along:)` needs.
+- **Near the horizon, dragging and zooming hold ground lower down the view,** since a point there covers so much ground that following it would fling the view about.
+- **`fitting` works tilted,** so showing a pipeline or a host brings all of it into view. `moved(to:scale:)` keeps the tilt, and pipelines' stages say only where to look and how closely, so the tilt stays the Continuum's.
+- **The field of view is 35°,** narrow enough to look like a city from the air. The most it tilts is 80°.
+- **For step 2:** `tilesReachable`, `settleIfStill` and the on-screen test in `frame` still use the scale at the middle of the view.
+
 ### 2. Height in the stage
 
 - **`StageTile.height` shows the module's queue (R5).** A tile with nothing waiting has the theme's base height. It rises with the messages queued at its inputs, on a logarithmic scale up to a cap in the theme, so one queue of a million doesn't dwarf everything else. A height changes by easing over about a second, as the UX notes ask, not jumping with each count. The tile's hover card gives the queue's figure, so the height can always be read as a number. The Metal renderer keeps its fixed tile depth.
@@ -104,7 +113,7 @@ In `Stage`, with nothing RealityKit-specific:
 
 ### 3. `RealityStage`: tiles, plates and wires
 
-- **The reconciler** diffs tiles into buffers rather than entities. It rebuilds a shape's mesh only when tiles come or go, and otherwise rewrites the channels that changed. A test runs a pipeline through a `SimulatedHost` and counts mesh rebuilds and buffer rewrites. A still pipeline changes nothing after its first frame.
+- **The reconciler** diffs tiles into buffers rather than entities. It knows a tile by its pipeline and its key: `StageTile.id` is only the module's key, which every pipeline's `m1` shares, so the snapshot has to say which pipeline each tile is in. It rebuilds a shape's mesh only when tiles come or go, and otherwise rewrites the channels that changed. A test runs a pipeline through a `SimulatedHost` and counts mesh rebuilds and buffer rewrites. A still pipeline changes nothing after its first frame.
 - **Tiles:** one merged `LowLevelMesh` for each `TileShape`, split by district if one gets too large, with no entity per tile. Each prism is the shape's outline, rounded as the shader rounds it now.
   - **Height:** a buffer holds each tile's height, and a kernel writes the tops into the mesh when heights change (0.32 ms of GPU for 2,000 in step 0), so a queue growing (step 2) never rebuilds the mesh.
   - **Look:** the face is in the role's colour with a lit outline, drawn by one `CustomMaterial` using `MetalStage`'s `sdShape`; the sides are darker, after the Mahjong look; the hatched shadow becomes a real one.
@@ -184,7 +193,11 @@ Added 1 December 2026. More visualisations are planned besides the Continuum: on
 
 ### Where it goes in the order of work
 
-- **After step 1:** the `Visualization` protocol, `TileEditing` and `ViewFocus`, with `ContinuumStage` conforming, before step 2 changes `ContinuumStage` heavily. The surfaces and `Assistant` talk to the protocol. Nothing looks different.
+- **After step 1:** the `Visualization` protocol, `TileEditing` and `ViewFocus`, with `ContinuumStage` conforming, before step 2 changes `ContinuumStage` heavily. The surfaces and `Assistant` talk to the protocol. Nothing looks different. **Done 26 December 2026,** in `Stage/Visualization.swift`:
+  - **`hit` isn't in the protocol.** What can be hit differs by visualisation, and the surface needed it only to find a tile to drag, which is `TileEditing.pressTile(at:)` now. `PressedTile` carries the drag and the drop.
+  - **The tools** ask the `Viewer` for its `visualization`. `describe_view` and the sidebar's note still describe the Continuum's own levels, flows and boundary, through `visualization as? ContinuumStage`; each new visualisation will need its own description (step 7).
+  - **The Continuum hands back a message it can't show** with the focus it was given, until the view is about something else.
+  - **Nothing calls `activate()` or `deactivate()` yet.** `VisualizationHost` will, in step 6. The Continuum starts active.
 - **With step 6:** `VisualizationHost`, with the shared pointer handling going through it.
 - **After step 6:** the flip, tested with a visualisation that exists only in the tests, such as a plain grid of labelled tiles, so it's ready before the first real one. It could wait for the first real one instead; the seams are what matter now.
 - **In step 7:** `describe_view` names the visualisation and `show` can take one. The tools' definitions list every visualisation the app has, fixed when it's built, so they never change within a conversation.

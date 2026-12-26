@@ -5,12 +5,12 @@ import MeepClient
 import Stage
 import SwiftUI
 
-/// Makes the view that draws the Continuum's stage. Each platform supplies its own (on the Mac a Metal view) through the
+/// Makes the view that draws a visualisation. Each platform supplies its own (on the Mac a Metal view) through the
 /// environment, so this package stays free of AppKit and UIKit (design, section 9: `CanvasSurface`).
 public struct CanvasSurfaceProvider {
-    public let make: @MainActor (ContinuumStage) -> AnyView
+    public let make: @MainActor (any Visualization) -> AnyView
 
-    public init(make: @escaping @MainActor (ContinuumStage) -> AnyView) {
+    public init(make: @escaping @MainActor (any Visualization) -> AnyView) {
         self.make = make
     }
 }
@@ -22,8 +22,8 @@ extension EnvironmentValues {
 }
 
 extension FocusedValues {
-    /// The canvas in the focused window, for the View menu's zoom commands.
-    @Entry public var continuumStage: ContinuumStage?
+    /// What the focused window shows, for the View menu's zoom commands.
+    @Entry public var visualization: (any Visualization)?
 }
 
 /// The Continuum drawn live, in one zoom from the mesh of hosts to a pipeline's tiles. Hovering shows the numbers
@@ -44,7 +44,7 @@ struct ContinuumCanvas: View {
             }
             content
         }
-        .focusedSceneValue(\.continuumStage, canvas)
+        .focusedSceneValue(\.visualization, canvas)
     }
 
     private var content: some View {
@@ -183,7 +183,7 @@ struct DesignAdviceList: View {
 }
 
 struct ZoomButtons: View {
-    let canvas: ContinuumStage
+    let canvas: any Visualization
 
     var body: some View {
         HStack(spacing: 2) {

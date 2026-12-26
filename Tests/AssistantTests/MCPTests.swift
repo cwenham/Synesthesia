@@ -56,7 +56,7 @@ final class TestViewer: Viewer {
     }
     private(set) var stage: PipelineStage?
     let canvasStage: ContinuumStage
-    var canvas: ContinuumStage? { canvasStage }
+    var visualization: (any Visualization)? { canvasStage }
     var images = 0
     private var session: HostSession?
 

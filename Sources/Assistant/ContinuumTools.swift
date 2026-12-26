@@ -18,8 +18,8 @@ public protocol Viewer: AnyObject {
     var selection: MeepAddress? { get }
     /// The stage of the pipeline the canvas is about, if it's at the pipeline level.
     var stage: PipelineStage? { get }
-    /// The whole Continuum as the canvas draws it, at every level.
-    var canvas: ContinuumStage? { get }
+    /// The visualisation the canvas shows.
+    var visualization: (any Visualization)? { get }
     /// Selects a host or pipeline in the sidebar, which moves the canvas to it; nil shows the whole mesh.
     func select(_ address: MeepAddress?)
     /// Opens the window if it's closed, without taking the person's focus.
@@ -49,6 +49,9 @@ public protocol Viewer: AnyObject {
 }
 
 extension Viewer {
+    /// The whole Continuum as the canvas draws it, while that's the visualisation it shows: for what only the Continuum
+    /// has, such as its levels, its flows and its boundary.
+    var canvas: ContinuumStage? { visualization as? ContinuumStage }
     public var code: CodeLevel? { nil }
     public var sources: SourceLibrary? { nil }
     public func showCode(of pipeline: MeepPipeline, host: MeepHost, at key: String, inflection: String?) -> CodeLevel? { nil }
@@ -395,7 +398,7 @@ public enum ContinuumTools {
             }
             guard let stage = viewer.stage, stage.currentViewSize.width > 0 else {
                 result["canvas"] = .null
-                if viewer.canvas == nil { result["note"] = "The canvas isn't showing. Use show with an address." }
+                if viewer.visualization == nil { result["note"] = "The canvas isn't showing. Use show with an address." }
                 return .json(.object(result))
             }
             result["canvas"] = describe(stage)
@@ -451,7 +454,7 @@ public enum ContinuumTools {
                 viewer.select(nil)
                 // With nothing selected already, selecting nothing changes nothing: the canvas is told itself, as from
                 // the boundary.
-                viewer.canvas?.show(nil)
+                viewer.visualization?.show(ViewFocus(), animated: true)
                 return .json(["shown": "the whole mesh"])
             }
             if let text = arguments["address"]?.string?.trimmingCharacters(in: .whitespaces).lowercased(), ["boundary", "meep://boundary"].contains(text),

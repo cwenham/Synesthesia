@@ -305,11 +305,11 @@ public final class PipelineStage {
         } else {
             if size != viewSize {
                 viewSize = size
-                if !cameraMoved, fitted { camera = Camera.fitting(bounds, in: size) }
+                if !cameraMoved, fitted { camera = destination.fitting(bounds, in: size) }
             }
             layOutIfChanged()
             if !fitted, !tiles.isEmpty, size.width > 0 {
-                camera = Camera.fitting(bounds, in: size)
+                camera = destination.fitting(bounds, in: size)
                 fitted = true
             }
             if let easing = cameraEasing {
@@ -599,7 +599,7 @@ public final class PipelineStage {
         if hadTiles {
             moving = Easing(from: 0, to: 1, start: time, duration: 0.8)
             if !cameraMoved, viewSize.width > 0 {
-                cameraEasing = Easing(from: camera, to: Camera.fitting(bounds, in: viewSize), start: time)
+                cameraEasing = Easing(from: camera, to: destination.fitting(bounds, in: viewSize), start: time)
             }
         }
     }
@@ -895,11 +895,11 @@ public final class PipelineStage {
         }
     }
 
-    /// Scrolling moves the view, as content dragged by `offset` view points.
-    public func pan(by offset: CGVector) {
+    /// Scrolling moves the view, as content dragged by `offset` view points, with the pointer now at `point`, or the middle.
+    public func pan(by offset: CGVector, to point: CGPoint? = nil) {
         cameraEasing = nil
         cameraMoved = true
-        camera = camera.panned(by: offset)
+        camera = camera.panned(by: offset, to: point ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
     }
 
     /// Pinching zooms around the pointer, following the fingers. Going on past the closest zoom over a tile opens its
@@ -922,11 +922,11 @@ public final class PipelineStage {
     /// Zooms in or out a step around the middle, eased.
     public func step(zoomingIn: Bool) {
         // Zooming in a step at the closest zoom opens the selected module's text.
-        if zoomingIn, (cameraEasing?.to ?? camera).scale >= Camera.maximumScale * 0.999, let key = order.first(where: selection.contains) {
+        if zoomingIn, destination.scale >= Camera.maximumScale * 0.999, let key = order.first(where: selection.contains) {
             requestText(at: key)
             return
         }
-        let target = (cameraEasing?.to ?? camera).zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
+        let target = destination.zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
         cameraMoved = true
         move(to: target)
     }
@@ -934,8 +934,12 @@ public final class PipelineStage {
     /// Shows the whole pipeline, eased, and follows its layout again.
     public func fit() {
         cameraMoved = sharedCamera != nil
-        move(to: Camera.fitting(bounds, in: viewSize))
+        move(to: destination.fitting(bounds, in: viewSize))
     }
+
+    /// Where the camera is going, or is. Drawn as part of the Continuum, it's the Continuum's: a move of the stage's own,
+    /// begun by laying it out before it was, no longer counts.
+    private var destination: Camera { sharedCamera ?? cameraEasing?.to ?? camera }
 
     /// The camera now, for tests and overlays.
     public var currentCamera: Camera { camera }
@@ -949,7 +953,7 @@ public final class PipelineStage {
         guard let tile = tiles[key] else { return false }
         selection = [key]
         let middle = CGPoint(x: tile.frame.minX + tile.size.width / 2, y: tile.frame.minY + tile.frame.height / 2)
-        let target = Camera(center: middle, scale: min(max((cameraEasing?.to ?? camera).scale, 1), Camera.maximumScale))
+        let target = destination.moved(to: middle, scale: min(max(destination.scale, 1), Camera.maximumScale))
         cameraMoved = true
         move(to: target)
         return true
@@ -1160,13 +1164,13 @@ public final class PipelineStage {
     /// Eases the view just enough to bring a tile into sight, at the same zoom.
     public func reveal(_ key: String) {
         guard let tile = tiles[key], viewSize.width > 0 else { return }
-        let target = cameraEasing?.to ?? camera
+        let target = destination
         let face = CGRect(origin: tile.frame.origin, size: tile.size)
         let shown = target.viewRect(face, in: viewSize)
         let room = CGRect(origin: .zero, size: viewSize).insetBy(dx: 24, dy: 24)
         guard !room.contains(shown) else { return }
         cameraMoved = true
-        move(to: Camera(center: CGPoint(x: face.midX, y: face.midY), scale: target.scale))
+        move(to: target.moved(to: CGPoint(x: face.midX, y: face.midY), scale: target.scale))
     }
 
     /// Asks for the text beside the canvas, scrolled to `key`'s line.

@@ -79,6 +79,11 @@ public final class ContinuumStage {
     @ObservationIgnored public var onFocus: ((MeepAddress?) -> Void)?
     /// A plate clicked, for the app to select.
     @ObservationIgnored public var onSelect: ((MeepAddress) -> Void)?
+    /// Whether it's showing. While it is, each frame says what's on screen (``MeepPipeline/shownAs``), which is what the
+    /// hosts are asked for.
+    @ObservationIgnored public private(set) var isActive = true
+    /// The focus it was last given by ``show(_:animated:)-(ViewFocus,_)``, to hand back whole while it's still about that.
+    @ObservationIgnored private var givenFocus: ViewFocus?
     /// What's selected, drawn lit: a host or a pipeline.
     @ObservationIgnored public var selected: MeepAddress?
 
@@ -152,7 +157,11 @@ public final class ContinuumStage {
     public func stage(for pipeline: MeepPipeline) -> PipelineStage {
         if let stage = stages[pipeline.id], stage.pipeline === pipeline { return stage }
         let stage = PipelineStage(pipeline: pipeline, host: continuum.host(pipeline.host))
-        stage.cameraMover = { [weak self] target in self?.ease(to: target) }
+        // The pipeline says where to look and how closely; the tilt stays the Continuum's.
+        stage.cameraMover = { [weak self] target in
+            guard let self else { return }
+            ease(to: destination.moved(to: target.center, scale: target.scale))
+        }
         if viewSize.width > 0 { stage.share(camera, viewSize: viewSize) }
         stages[pipeline.id] = stage
         signature = ""
@@ -265,11 +274,11 @@ public final class ContinuumStage {
                 let onScreen = frame.intersects(screen) && plate > 0.05
                 let detail: SubscriptionPlanner.Detail = !onScreen ? .listed
                     : level == .pipeline && focus == pipeline.address ? .full : tilesShown ? .modules : .totals
-                if pipeline.shownAs != detail { pipeline.shownAs = detail }
+                if isActive, pipeline.shownAs != detail { pipeline.shownAs = detail }
                 // Its flows: every second with its tiles showing, every 2 s as a district, every 5 s inside a node.
                 let nodeOnScreen = plate < 0.5 && hostFrame.insetBy(dx: -hostFrame.width, dy: -hostFrame.height).intersects(screen)
                 let flows: SubscriptionPlanner.FlowDetail = plate < 0.5 ? (nodeOnScreen ? .far : .none) : onScreen ? (tilesShown ? .close : .near) : .none
-                if pipeline.flowsShownAs != flows { pipeline.flowsShownAs = flows }
+                if isActive, pipeline.flowsShownAs != flows { pipeline.flowsShownAs = flows }
                 guard onScreen else { continue }
                 addDistrict(pipeline, host: host, frame: frame, opacity: plate, tiles: tilesShown, into: &snapshot)
             }
@@ -637,6 +646,9 @@ public final class ContinuumStage {
 
     // MARK: Camera
 
+    /// Where the camera is going, or is.
+    private var destination: Camera { cameraEasing?.to ?? camera }
+
     /// The camera now, for tests and overlays.
     public var currentCamera: Camera { camera }
     public var currentViewSize: CGSize { viewSize }
@@ -648,11 +660,10 @@ public final class ContinuumStage {
     }
 
     func fitting(_ rect: CGRect, cap: CGFloat = 1.5, margin: CGFloat = 40) -> Camera {
-        guard rect.width > 0, rect.height > 0, viewSize.width > margin * 2, viewSize.height > margin * 2 else {
-            return Camera(center: CGPoint(x: rect.midX, y: rect.midY), scale: camera.scale)
+        guard viewSize.width > margin * 2, viewSize.height > margin * 2 else {
+            return destination.moved(to: CGPoint(x: rect.midX, y: rect.midY), scale: camera.scale)
         }
-        let scale = min((viewSize.width - margin * 2) / rect.width, (viewSize.height - margin * 2) / rect.height, cap)
-        return Camera(center: CGPoint(x: rect.midX, y: rect.midY), scale: min(max(scale, 0.002), Camera.maximumScale))
+        return destination.fitting(rect, in: viewSize, margin: margin, closest: cap, furthest: 0.002, otherwise: camera.scale)
     }
 
     func ease(to target: Camera) {
@@ -719,11 +730,11 @@ public final class ContinuumStage {
         if focus == nil, level == .boundary { showBoundary() } else { show(focus) }
     }
 
-    /// Scrolling moves the view, as content dragged by `offset` view points.
-    public func pan(by offset: CGVector) {
+    /// Scrolling moves the view, as content dragged by `offset` view points, with the pointer now at `point`, or the middle.
+    public func pan(by offset: CGVector, to point: CGPoint? = nil) {
         cameraEasing = nil
         followsLayout = false
-        camera = camera.panned(by: offset)
+        camera = camera.panned(by: offset, to: point ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize)
         movedAt = time
     }
 
@@ -741,27 +752,20 @@ public final class ContinuumStage {
         } else if factor < 1 {
             pastClosest = 1
         }
-        camera = zoomed(camera, by: factor, at: point)
+        camera = camera.zoomed(by: factor, at: point, in: viewSize, minimum: minimumScale)
         movedAt = time
     }
 
     /// Zooms in or out a step around the middle, eased. Zooming in at the closest zoom opens the selected module's text.
     public func step(zoomingIn: Bool) {
-        let from = cameraEasing?.to ?? camera
+        let from = destination
         if zoomingIn, from.scale >= Camera.maximumScale * 0.999, let stage = focusedStage, let key = stage.tileKeys.first(where: stage.selection.contains) {
             stage.requestText(at: key)
             return
         }
-        ease(to: zoomed(from, by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)))
+        ease(to: from.zoomed(by: zoomingIn ? 1.5 : 1 / 1.5, at: CGPoint(x: viewSize.width / 2, y: viewSize.height / 2), in: viewSize, minimum: minimumScale))
         followsLayout = false
         movedAt = time + 0.9
-    }
-
-    private func zoomed(_ camera: Camera, by factor: CGFloat, at anchor: CGPoint) -> Camera {
-        let fixed = camera.worldPoint(anchor, in: viewSize)
-        let scale = min(max(camera.scale * factor, minimumScale), Camera.maximumScale)
-        let center = CGPoint(x: fixed.x - (anchor.x - viewSize.width / 2) / scale, y: fixed.y - (anchor.y - viewSize.height / 2) / scale)
-        return Camera(center: center, scale: scale)
     }
 
     // MARK: Focus
@@ -923,6 +927,46 @@ public final class ContinuumStage {
             }
         }
         return items
+    }
+}
+
+// MARK: As a visualisation
+
+extension ContinuumStage: TileEditing {
+    public var title: String { "The Continuum: hosts and their pipelines" }
+
+    /// The mesh, a host or a pipeline, or the module selected in it if it's the only one. It draws neither messages nor
+    /// what they hold as things to be about, so those of the focus it was given are kept, while it's about the same thing.
+    public var viewFocus: ViewFocus {
+        var address = focus
+        if let focus, let stage = focusedStage, stage.selection.count == 1, let key = stage.selection.first { address = focus.module(key) }
+        if let givenFocus, givenFocus.address == address { return givenFocus }
+        return ViewFocus(address)
+    }
+
+    public func show(_ focus: ViewFocus, animated: Bool) {
+        givenFocus = focus
+        show(focus.address, animated: animated)
+    }
+
+    public func activate() {
+        isActive = true
+    }
+
+    public func deactivate() {
+        isActive = false
+        hover(at: nil)
+        for pipeline in continuum.hosts.flatMap(\.pipelines) {
+            pipeline.shownAs = .listed
+            pipeline.flowsShownAs = .none
+        }
+    }
+
+    public var pipelineStages: [PipelineStage] { Array(stages.values) }
+
+    public func pressTile(at point: CGPoint) -> PressedTile? {
+        guard case .inside(_, .tile(let key))? = hit(at: point), let stage = dropStage(at: point) else { return nil }
+        return PressedTile(key: key, stage: stage)
     }
 }
 

@@ -266,10 +266,10 @@ struct CameraTests {
 
     @Test func fittingShowsAllOfIt() {
         let rect = CGRect(x: 0, y: 0, width: 2000, height: 300)
-        let camera = Camera.fitting(rect, in: size)
+        let camera = Camera().fitting(rect, in: size)
         let shown = camera.viewRect(rect, in: size)
         #expect(shown.minX >= 0 && shown.maxX <= size.width && shown.minY >= 0 && shown.maxY <= size.height)
-        #expect(Camera.fitting(CGRect(x: 0, y: 0, width: 10, height: 10), in: size).scale == 1.5, "small things aren't blown up")
+        #expect(Camera().fitting(CGRect(x: 0, y: 0, width: 10, height: 10), in: size).scale == 1.5, "small things aren't blown up")
     }
 
     @Test func easingStartsFastAndSettles() {

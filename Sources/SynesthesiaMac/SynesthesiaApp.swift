@@ -148,7 +148,7 @@ struct TextCommands: View {
 
 /// Zooming the canvas in the focused window.
 struct ZoomCommands: View {
-    @FocusedValue(\.continuumStage) private var canvas
+    @FocusedValue(\.visualization) private var canvas
 
     var body: some View {
         Button("Zoom In") { canvas?.step(zoomingIn: true) }
@@ -160,7 +160,7 @@ struct ZoomCommands: View {
         Button("Zoom to Fit") { canvas?.fit() }
             .keyboardShortcut("0", modifiers: .command)
             .disabled(canvas == nil)
-        Button("Show Every Host") { canvas?.show(nil) }
+        Button("Show Every Host") { canvas?.show(ViewFocus(), animated: true) }
             .keyboardShortcut("0", modifiers: [.command, .shift])
             .disabled(canvas == nil)
     }
