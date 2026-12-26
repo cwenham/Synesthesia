@@ -405,20 +405,30 @@ public final class PipelineStage {
             flows.failures = failures
             let flash = Float(max(0, 1 - (time - flows.flashed) / theme.tiles.flashSeconds))
 
+            let ghost = module.isNew || module.isBeingEdited || module.isProposed || module.isRemoved
+            flows.height.ease(to: ghost ? 0 : theme.city.height(queued: module.counts.queued), at: time, over: theme.city.heightSeconds)
+            // Seen at a tilt, what a tile holds back is on its roof, what it drops falls from there, and what expires goes up
+            // like smoke.
+            let height = flows.height.value(at: time)
+            let roof = height + theme.particles.messageSize
+
             let center = CGPoint(x: face.midX, y: face.midY)
             let inlet = CGPoint(x: center.x + tile.shape.leftEdge(atY: 0, size: tile.size) + 2, y: center.y)
             if module.role == .filter {
-                let path = StageWire(id: "\(key).held", kind: .main, points: [inlet, CGPoint(x: center.x, y: center.y - 4)], color: .zero)
+                var path = StageWire(id: "\(key).held", kind: .main, points: [inlet, CGPoint(x: center.x, y: center.y - 4)], color: .zero)
+                (path.startHeight, path.endHeight) = (roof, roof)
                 drawTileFlow(&flows.heldBack, count: module.counts.heldBack, rate: module.rate(.heldBack), path: path,
                              color: tile.color, current: current, elapsed: elapsed, into: &snapshot)
             }
             let bottom = CGPoint(x: center.x + 6, y: face.maxY + theme.tiles.depth - 2)
-            let spill = StageWire(id: "\(key).dropped", kind: .main, points: WireRouter.route(
+            var spill = StageWire(id: "\(key).dropped", kind: .main, points: WireRouter.route(
                 from: bottom, to: CGPoint(x: bottom.x + 26, y: bottom.y + 34), through: []), color: .zero)
+            spill.startHeight = height
             drawTileFlow(&flows.dropped, count: module.counts.dropped, rate: module.rate(.dropped), path: spill,
                          color: theme.colors.dropped, current: current, elapsed: elapsed, into: &snapshot)
             let top = CGPoint(x: center.x - 8, y: face.minY + 4)
-            let rise = StageWire(id: "\(key).expired", kind: .main, points: [top, CGPoint(x: top.x - 6, y: top.y - 30)], color: .zero)
+            var rise = StageWire(id: "\(key).expired", kind: .main, points: [top, CGPoint(x: top.x - 6, y: top.y - 30)], color: .zero)
+            (rise.startHeight, rise.endHeight) = (roof, roof + theme.city.smokeRise)
             drawTileFlow(&flows.expired, count: module.counts.expired, rate: module.rate(.expired), path: rise,
                          color: theme.colors.expired, current: current, elapsed: elapsed, into: &snapshot)
             tileFlows[key] = flows
@@ -429,15 +439,13 @@ public final class PipelineStage {
 
             let color = module.isRemoved ? theme.colors.error : module.isProposed ? theme.colors.proposed : module.isBeingEdited ? theme.colors.editing
                 : current ? tile.color : theme.colors.dimmed.mixed(with: tile.color, by: 0.25)
-            let ghost = module.isNew || module.isBeingEdited || module.isProposed || module.isRemoved
-            tileFlows[key, default: TileFlows()].height.ease(to: ghost ? 0 : theme.city.height(queued: module.counts.queued), at: time, over: theme.city.heightSeconds)
             snapshot.tiles.append(StageTile(
                 id: key, shape: tile.shape, frame: face, color: color, flash: current ? flash : 0,
                 isHovered: hovered == .tile(key) || pointedFromText == key || dropTarget == .tile(key) || litPath.contains(key),
                 isSelected: selection.contains(key),
                 isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost,
                 isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0,
-                isCopy: module.graph?.copyOf != nil, height: height(of: key)
+                isCopy: module.graph?.copyOf != nil, height: height
             ))
             drawEdge(of: module, tile: tile, face: face, isLit: current && !module.isNew, into: &snapshot)
             addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)

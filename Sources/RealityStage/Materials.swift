@@ -9,6 +9,7 @@ struct Materials {
     private(set) var ghost: CustomMaterial
     private(set) var plate: CustomMaterial
     private(set) var wire: CustomMaterial
+    private(set) var particle: CustomMaterial
     private(set) var ground: CustomMaterial
 
     init(device: MTLDevice) throws {
@@ -26,16 +27,20 @@ struct Materials {
         ghost = try material("ghost_surface", .unlit, isFlat: true)
         plate = try material("plate_surface", .lit, isFlat: true)
         wire = try material("wire_surface", .unlit, isFlat: true)
+        particle = try material("particle_surface", .unlit, isFlat: true)
         ground = try material("ground_surface", .lit)
+        // Nothing's under it, so it needn't hide anything: a particle facing the view would lose its lower half in it.
+        ground.writesDepth = false
     }
 
     /// Gives the surfaces what they take from a theme.
     mutating func adopt(_ theme: Theme) {
         let everywhere = 1 - theme.city.light.strength
-        let (background, error) = (theme.canvas.background, theme.colors.error)
+        let (land, error) = (theme.city.ground.color, theme.colors.error)
         tile.custom.value = [everywhere, error.x, error.y, error.z]
         plate.custom.value = [everywhere, 0, 0, 0]
-        ground.custom.value = [everywhere, background.x, background.y, background.z]
+        particle.custom.value = [everywhere, land.x, land.y, land.z]
+        ground.custom.value = [everywhere, land.x, land.y, land.z]
     }
 }
 
@@ -45,6 +50,8 @@ struct Kernels {
     let tiles: MTLComputePipelineState
     let plates: MTLComputePipelineState
     let wires: MTLComputePipelineState
+    let particles: MTLComputePipelineState
+    let streams: MTLComputePipelineState
 
     init(device: MTLDevice) throws {
         let library = try device.makeLibrary(source: kernelSource, options: nil)
@@ -55,6 +62,8 @@ struct Kernels {
         tiles = try kernel("place_tiles")
         plates = try kernel("place_plates")
         wires = try kernel("place_wires")
+        particles = try kernel("place_particles")
+        streams = try kernel("place_streams")
     }
 
     /// The pattern ``tiles`` follows for tiles shaped as `prism` is.

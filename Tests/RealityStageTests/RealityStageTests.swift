@@ -19,6 +19,8 @@ import simd
 struct RealityStageTests {
     /// Making one takes a second or two, so the tests share it, one at a time.
     private static let shared = Result { try RealityPicture(try RealityStage()) }
+    /// Where to save pictures, if anywhere.
+    private static let pictures = ProcessInfo.processInfo.environment["SYNESTHESIA_SNAPSHOTS"]
     private var picture: RealityPicture { get throws { try Self.shared.get() } }
     private let size = CGSize(width: 1100, height: 640)
 
@@ -46,8 +48,30 @@ struct RealityStageTests {
         let fill = StageColor(hex: 0x39332B)
         snapshot.regions = [StageRegion(id: "plate", frame: CGRect(x: -200, y: -200, width: 400, height: 400), cornerRadius: 10, fill: fill, stroke: fill)]
         let image = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
-        #expect(isNear(image.at(550, 320), fill, within: 3), "\(image.at(550, 320))")
-        #expect(isNear(image.at(20, 20), snapshot.background, within: 3), "\(image.at(20, 20))")
+        let raised = snapshot.theme.city.onGround(fill, over: snapshot.background)
+        #expect(isNear(image.at(550, 320), raised, within: 3), "\(image.at(550, 320))")
+        #expect(isNear(image.at(20, 20), snapshot.theme.city.ground.color, within: 3), "\(image.at(20, 20))")
+    }
+
+    @Test func particlesAreTheMetalStages() async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 3)
+        snapshot.theme.city.ground.color = snapshot.background
+        let path = StageWire(id: "path", kind: .main, points: [CGPoint(x: -150, y: 60), CGPoint(x: 150, y: 60)], color: .zero)
+        snapshot.streams = [ParticleStream(path: path, spacing: 30, phase: 0, color: StageColor(0.4, 0.9, 0.5, 1), size: 4, style: .rate)]
+        for (index, style) in [ParticleStyle.message, .rate, .fading, .tracer].enumerated() {
+            snapshot.particles.append(StageParticle(
+                position: CGPoint(x: index * 60 - 90, y: 0), direction: CGVector(dx: 0.6, dy: 0.8), color: StageColor(1, 0.8, 0.3, 1), size: 8, style: style
+            ))
+        }
+        let city = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
+        let flat = try pixels(#require(StageRenderer()?.image(of: snapshot, size: size, pixelScale: 1)))
+        for index in 0..<4 {
+            let x = 550 + (index * 60 - 90) * 3
+            #expect(isNear(city.at(x, 320), flat.at(x, 320), within: 6), "\(index): \(city.at(x, 320)) for \(flat.at(x, 320))")
+        }
+        let (drawn, expected) = await Task.detached { (city.middle { $0[1] > 120 }, flat.middle { $0[1] > 120 }) }.value
+        #expect(try hypot(#require(drawn).x - #require(expected).x, #require(drawn).y - #require(expected).y) < 1.5, "the same places, facing the same way")
     }
 
     // MARK: Places
@@ -68,6 +92,47 @@ struct RealityStageTests {
             let expected = snapshot.camera.viewPoint(place, in: size)
             #expect(hypot(found.x - expected.x, found.y - expected.y) < 1.5, "\(found) for \(expected)")
         }
+    }
+
+    @Test(arguments: [(0.0, 0.0), (0.8, 0.0), (1.2, 0.7)])
+    func particlesAreWhereTheStagePutsThem(pitch: Double, heading: Double) async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: CGPoint(x: 5000, y: -3000), scale: 1.2, pitch: pitch, heading: heading)
+        // An arc between two heights, with room for one particle on it.
+        var path = StageWire(id: "path", kind: .main, points: [CGPoint(x: 4850, y: -3080), CGPoint(x: 5000, y: -3080), CGPoint(x: 5100, y: -2960)], color: .zero)
+        (path.startHeight, path.endHeight, path.lift) = (20, 60, 30)
+        for along in [70.0, 200] {
+            let place = path.point(at: along).point, height = path.height(at: along)
+            let stream = ParticleStream(path: path, spacing: 1000, phase: along, color: StageColor(1, 0, 0, 1), size: 6, style: .message)
+            let lone = StageParticle(position: place, color: StageColor(1, 0, 0, 1), size: 6, style: .message, height: height)
+            // On a map the stage takes heights for nothing, though the city is still seen in perspective.
+            let expected = Camera(center: snapshot.camera.center, scale: 1.2, pitch: max(pitch, 0.0001), heading: heading).viewPoint(place, height: height, in: size)
+            for isStream in [true, false] {
+                (snapshot.streams, snapshot.overParticles) = isStream ? ([stream], []) : ([], [lone])
+                let image = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
+                let found = try #require(await Task.detached { image.middle { $0[0] > 120 && $0[1] < 45 } }.value)
+                #expect(hypot(found.x - expected.x, found.y - expected.y) < 1.5, "\(found) for \(expected)")
+            }
+        }
+    }
+
+    @Test func whatStandsInFrontHidesAParticleAndTheGroundDoesNot() async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 2, pitch: 1)
+        snapshot.particles = [StageParticle(position: CGPoint(x: 0, y: -45), color: StageColor(1, 0, 0, 1), size: 6, style: .fading)]
+        func red() async throws -> Int {
+            let image = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
+            return await Task.detached { image.count { $0[0] > 150 && $0[1] < 45 } }.value
+        }
+        let whole = try await red()
+        let across = 6 * snapshot.camera.scale(at: CGPoint(x: 0, y: -45), in: size)
+        #expect(abs(Double(whole) - .pi * across * across) < Double(whole) / 5, "round, not cut off by the ground: \(whole)")
+        snapshot.tiles = [StageTile(id: "m1", shape: .rectangle, frame: CGRect(x: -54, y: -26, width: 108, height: 52), color: StageColor(0.2, 0.8, 0.4, 1), height: 100)]
+        #expect(try await red() == 0)
+        // On its roof it's whole again.
+        snapshot.particles[0].position = .zero
+        snapshot.particles[0].height = 106
+        #expect(try await red() > whole)
     }
 
     @Test(arguments: TileShape.allCases)
@@ -111,6 +176,9 @@ struct RealityStageTests {
         #expect(try work { $0.camera.center.x = 60 } == .init(), "panning moves the whole stage")
         #expect(try work { $0.camera.scale = 2 }.rebuilt == 0)
         #expect(try work { $0.tiles += $0.tiles + $0.tiles }.rebuilt == 1)
+        _ = try work { $0.particles = [StageParticle(position: .zero, color: StageColor(1, 1, 1, 1), size: 3, style: .message)] }
+        #expect(try work { _ in } == .init(), "a message that's still")
+        #expect(try work { $0.camera.pitch = 0.5 } == .init(rebuilt: 0, placed: 1), "only the message turns to face the view")
     }
 
     @Test func aRunningPipelineIsNeverRebuilt() async throws {
@@ -129,13 +197,14 @@ struct RealityStageTests {
     @Test func theCityIsDrawn() async throws {
         let (canvas, session) = try await running(PipelineSpec.demo)
         defer { session.stop() }
-        let size = CGSize(width: 1400, height: 860)
+        // Small unless they're to be looked at, so the test is quick.
+        let size = Self.pictures == nil ? CGSize(width: 560, height: 344) : CGSize(width: 1400, height: 860)
         for name in ["orders", "warehouse"] {
             canvas.show(MeepAddress(host: "sim", pipeline: name), animated: false)
             var last = try await settle(canvas, size: size, seconds: 1.5)
             let level = try await picture.image(of: last, size: size)
             save(level, as: "city-\(name)-map")
-            for (index, _) in last.tiles.enumerated() { last.tiles[index].height = Theme.standard.city.height(queued: [0, 5, 100, 3000, 100_000][index % 5]) }
+            for (index, _) in last.tiles.enumerated() { last.raise(index, to: Theme.standard.city.height(queued: [0, 5, 100, 3000, 100_000][index % 5])) }
             last.camera.pitch = 0.9
             let tilted = try await picture.image(of: last, size: size)
             save(tilted, as: "city-\(name)-tilted")
@@ -197,11 +266,28 @@ struct RealityStageTests {
     private func pixels(_ image: CGImage) throws -> PictureBytes { try #require(PictureBytes(image)) }
 
     private func save(_ image: CGImage, as name: String) {
-        guard let folder = ProcessInfo.processInfo.environment["SYNESTHESIA_SNAPSHOTS"] else { return }
+        guard let folder = Self.pictures else { return }
         let url = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, nil)
         CGImageDestinationFinalize(destination)
+    }
+}
+
+extension StageSnapshot {
+    /// Makes a tile as tall as a queue would, with what's on its roof or falling from it.
+    fileprivate mutating func raise(_ index: Int, to height: CGFloat) {
+        let (rise, own) = (height - tiles[index].height, tiles[index].id + ".")
+        tiles[index].height = height
+        // Another pipeline's tile may have the same key.
+        let near = tiles[index].frame.insetBy(dx: -40, dy: -60)
+        for index in overParticles.indices where overParticles[index].owner.hasPrefix(own) && overParticles[index].height > 0 && near.contains(overParticles[index].position) {
+            overParticles[index].height += rise
+        }
+        for index in overStreams.indices where overStreams[index].path.id.hasPrefix(own) && near.contains(overStreams[index].path.points[0]) {
+            if overStreams[index].path.startHeight > 0 { overStreams[index].path.startHeight += rise }
+            if overStreams[index].path.endHeight > 0 { overStreams[index].path.endHeight += rise }
+        }
     }
 }
 
@@ -227,6 +313,11 @@ struct PictureBytes: Sendable {
     }
 
     func at(_ x: Int, _ y: Int) -> [UInt8] { Array(bytes[((y * width + x) * 4)..<((y * width + x) * 4 + 3)]) }
+
+    /// How many pixels pass `test`.
+    func count(where test: ([UInt8]) -> Bool) -> Int {
+        (0..<height).reduce(0) { sum, row in sum + (0..<width).reduce(0) { test(at($1, row)) ? $0 + 1 : $0 } }
+    }
 
     /// The middle of the pixels that pass `test`, or nil if none do.
     func middle(where test: ([UInt8]) -> Bool) -> CGPoint? {

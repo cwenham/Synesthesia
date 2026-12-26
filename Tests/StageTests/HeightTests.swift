@@ -6,6 +6,7 @@ import MeepClient
 import Simulation
 import Testing
 import TestSupport
+import simd
 @testable import Stage
 
 /// How tall things stand, and what a line of sight meets, without a pipeline.
@@ -22,6 +23,35 @@ struct HeightTests {
         #expect(look.height(queued: 1) > look.baseHeight, "one waiting shows")
         #expect(abs(look.height(queued: Int64(look.fullQueue)) - look.tallest) < 1e-9)
         #expect(look.height(queued: 50_000_000) == look.tallest)
+    }
+
+    @Test func aStoreyIsTenTimesTheQueue() {
+        for (storeys, queued) in [(1, 9), (2, 99), (3, 999), (4, 9999)] {
+            #expect(abs(look.height(queued: Int64(queued)) - look.baseHeight - look.storey * CGFloat(storeys)) < 0.01)
+        }
+    }
+
+    @Test func dullLinesStandOutOnTheCitysGroundAndTheRestKeepTheirColours() {
+        let theme = Theme.standard
+        let (city, background) = (theme.city, theme.canvas.background)
+        #expect(simd_distance(city.onGround(background, over: background), city.ground.color) < 0.001)
+        #expect(city.onGround(StageColor(1, 0.8, 0.2, 1), over: background) == StageColor(1, 0.8, 0.2, 1), "a bright one's as it was")
+        for dull in [theme.wires.color, theme.wires.errorColor.with(alpha: 0.6), theme.colors.dimmed] {
+            let line = theme.onCityGround(line: dull)
+            #expect(line.x > dull.x && line.y > dull.y && line.z > dull.z && line.w == dull.w)
+        }
+        for tangle in [0, 0.5, 1] {
+            let tap = theme.taps.color(place: 0, tangle: tangle)
+            #expect(theme.onCityGround(line: tap) == tap, "brown means a tangle, and pastels which module's tapped")
+        }
+    }
+
+    @Test func aWireCanRunFromOneHeightToAnother() {
+        var wire = StageWire(id: "a", kind: .main, points: [.zero, CGPoint(x: 100, y: 0)], color: .zero)
+        (wire.startHeight, wire.endHeight) = (60, 20)
+        #expect(wire.height(at: 0) == 60 && wire.height(at: 50) == 40 && wire.height(at: 100) == 20)
+        wire.lift = 10
+        #expect(wire.height(at: 0) == 60 && wire.height(at: 50) == 50)
     }
 
     @Test func theTiltFollowsTheZoom() {
@@ -215,6 +245,31 @@ struct TiltedContinuumTests {
         // On a map, how tall it is changes nothing the pointer finds.
         #expect(canvas.hit(at: snapshot.camera.viewPoint(CGPoint(x: tall.frame.midX, y: tall.frame.midY), in: size)) == .inside(MeepAddress(host: "sim", pipeline: "busy"), .tile(slow.key)))
         #expect(canvas.hit(at: snapshot.camera.viewPoint(CGPoint(x: tall.frame.midX, y: tall.frame.minY - 20), in: size)) == .pipeline(MeepAddress(host: "sim", pipeline: "busy")))
+    }
+
+    @Test func whatATileHoldsBackIsOnItsRoofAndWhatItDropsFallsFromIt() async throws {
+        let spec = PipelineSpec(name: "busy", modules: [
+            .init("Interval", .source, name: "Ticks", rate: 500),
+            .init("Where", .filter, name: "Some", from: [0], passes: 0.4, drops: 0.2, queue: 400),
+            .init("WriteLine", .outlet, name: "Out", from: [1]),
+        ])
+        let fixture = try await Fixture([("sim", [spec])], size: size)
+        defer { fixture.stop() }
+        fixture.canvas.show(MeepAddress(host: "sim", pipeline: "busy"), animated: false)
+        try await fixture.wait { fixture in
+            let snapshot = fixture.run(1.0 / 60)
+            return snapshot.overStreams.contains { $0.path.id == "m2.held" } && snapshot.overStreams.contains { $0.path.id == "m2.dropped" }
+        }
+        let snapshot = fixture.run(1.0 / 60)
+        let tile = try #require(snapshot.tiles.first { $0.id == "m2" })
+        #expect(tile.height > snapshot.theme.city.baseHeight)
+        let held = try #require(snapshot.overStreams.first { $0.path.id == "m2.held" }).path
+        #expect(held.startHeight > tile.height && held.endHeight > tile.height, "on the roof, not inside")
+        let dropped = try #require(snapshot.overStreams.first { $0.path.id == "m2.dropped" }).path
+        #expect(dropped.startHeight == tile.height && dropped.endHeight == 0)
+        #expect(!tile.frame.contains(dropped.points[0]), "clear of the wall")
+        // What waits stays on the ground, on the wire coming in.
+        #expect(snapshot.overParticles.filter { $0.owner == "m2.queued" }.allSatisfy { $0.height == 0 })
     }
 
     @Test func tiltedThePointerFindsATilesTopAndSide() async throws {

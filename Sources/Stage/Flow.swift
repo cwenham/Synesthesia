@@ -111,7 +111,10 @@ public struct Flow: Sendable {
             let place = path.point(at: along)
             var tint = color
             if fading { tint.w *= Float(max(0, 1 - along / max(path.length, 1))) }
-            return StageParticle(position: place.point, direction: place.direction, color: tint, size: sizes.messageSize, style: .message, owner: path.id)
+            return StageParticle(
+                position: place.point, direction: place.direction, color: tint, size: sizes.messageSize, style: .message,
+                height: path.height(at: along), owner: path.id
+            )
         }
         return (stream, particles)
     }

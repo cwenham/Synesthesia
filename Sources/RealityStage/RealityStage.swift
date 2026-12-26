@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Metal
+import MetalStage
 import RealityKit
 import Stage
 import simd
@@ -44,9 +45,11 @@ public final class RealityStage {
     private let queue: MTLCommandQueue
     private let kernels: Kernels
     private var materials: Materials
-    private var tiles: [TileKind: RecordMesh<TileRecord>] = [:]
-    private let plates: RecordMesh<PlateRecord>
-    private let wires: RecordMesh<WireRecord>
+    private var tiles: [TileKind: RecordMesh<[TileRecord]>] = [:]
+    private let plates: RecordMesh<[PlateRecord]>
+    private let wires: RecordMesh<[WireRecord]>
+    private let particles: RecordMesh<[ParticleInstance]>
+    private let streams: RecordMesh<StreamBatch>
     private var theme: Theme?
 
     /// How far the camera is from the middle of the view, in RealityKit's metres. The zoom changes the stage's size instead, so
@@ -58,42 +61,52 @@ public final class RealityStage {
         self.queue = queue
         kernels = try Kernels(device: device)
         materials = try Materials(device: device)
-        plates = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, followsZoom: true)
-        wires = RecordMesh(kernel: kernels.wires, pattern: .quad, material: materials.wire, followsZoom: true)
+        plates = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .zoom)
+        wires = RecordMesh(kernel: kernels.wires, pattern: .quad, material: materials.wire, dependsOn: .zoom)
+        // Their number is always changing, so there's room from the start.
+        particles = RecordMesh(kernel: kernels.particles, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
+        streams = RecordMesh(kernel: kernels.streams, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
         // Far enough to pass for the horizon.
         ground = ModelEntity(mesh: .generatePlane(width: 400, depth: 400), materials: [materials.ground])
         camera.camera.fieldOfViewOrientation = .vertical
         plates.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 0))
         wires.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 1))
-        world.children.append(contentsOf: [plates.entity, wires.entity])
+        streams.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 3))
+        particles.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 4))
+        world.children.append(contentsOf: [plates.entity, wires.entity, streams.entity, particles.entity])
         root.children.append(contentsOf: [world, ground, sun, camera])
     }
 
-    /// The order what lies flat on the ground is drawn in, since it's too close together to go by its distance.
+    /// The order what lies flat on the ground is drawn in, since it's too close together to go by its distance, and then the
+    /// particles, which go along it.
     private let onTheGround = ModelSortGroup(depthPass: nil)
 
     /// Brings the scene to what `snapshot` shows, for a view of `size` points with `pixelScale` pixels to a point.
     public func show(_ snapshot: StageSnapshot, size: CGSize, pixelScale: CGFloat) throws {
         guard size.width > 0, size.height > 0 else { return }
         if theme != snapshot.theme { adopt(snapshot.theme) }
-        look(through: snapshot.camera, size: size)
+        let turn = look(through: snapshot.camera, size: size)
         guard let commands = queue.makeCommandBuffer() else { throw RealityStageError.noGPU }
-        let unitsPerPoint = Float(1 / snapshot.camera.scale)
-        let placement = Placement(unitsPerPoint: unitsPerPoint, unitsPerPixel: unitsPerPoint / Float(pixelScale))
+        let placement = Placement(snapshot.camera, turn: turn, size: size, pixelScale: pixelScale), unitsPerPoint = placement.unitsPerPoint
 
         let kinds = Dictionary(grouping: snapshot.tiles) { TileKind(shape: $0.shape, width: $0.frame.width, height: $0.frame.height, isGhost: $0.isGhost) }
         for kind in Set(kinds.keys).union(tiles.keys) {
             let records = (kinds[kind] ?? []).map { TileRecord($0, theme: snapshot.theme) }
             note(try mesh(for: kind, theme: snapshot.theme).show(records, placement: placement, bounds: BoundingBox(records), using: commands))
         }
-        let plateRecords = snapshot.regions.map(PlateRecord.init) + snapshot.tiles.compactMap { PlateRecord(glowOf: $0, theme: snapshot.theme) }
+        let plateRecords = snapshot.regions.map { PlateRecord($0, theme: snapshot.theme) } + snapshot.tiles.compactMap { PlateRecord(glowOf: $0, theme: snapshot.theme) }
         note(try plates.show(plateRecords, placement: placement, bounds: BoundingBox(plateRecords, unitsPerPoint: unitsPerPoint), using: commands))
         let wireRecords = (snapshot.wires + snapshot.arrows).flatMap { WireRecord.pieces(of: $0, theme: snapshot.theme) }
         note(try wires.show(wireRecords, placement: placement, bounds: BoundingBox(wireRecords, unitsPerPoint: unitsPerPoint), using: commands))
+        // Under the tiles or over them, their places say which.
+        let batch = StreamBatch(snapshot.streams + snapshot.overStreams)
+        note(try streams.show(batch, placement: placement, bounds: BoundingBox(batch, unitsPerPoint: unitsPerPoint), using: commands))
+        let singles = (snapshot.particles + snapshot.overParticles).map(ParticleInstance.init)
+        note(try particles.show(singles, placement: placement, bounds: BoundingBox(singles, unitsPerPoint: unitsPerPoint), using: commands))
         commands.commit()
     }
 
-    private func note<Record>(_ change: RecordMesh<Record>.Change) {
+    private func note<Records>(_ change: RecordMesh<Records>.Change) {
         switch change {
         case .none: break
         case .placed: work.placed += 1
@@ -101,12 +114,12 @@ public final class RealityStage {
         }
     }
 
-    private func mesh(for kind: TileKind, theme: Theme) throws -> RecordMesh<TileRecord> {
+    private func mesh(for kind: TileKind, theme: Theme) throws -> RecordMesh<[TileRecord]> {
         if let known = tiles[kind] { return known }
         let prism = Prism(kind.shape, size: CGSize(width: kind.width, height: kind.height), cornerRadius: theme.tiles.cornerRadius(of: kind.shape))
-        let made = RecordMesh<TileRecord>(
+        let made = RecordMesh<[TileRecord]>(
             kernel: kernels.tiles, pattern: try kernels.pattern(for: prism), material: kind.isGhost ? materials.ghost : materials.tile,
-            followsZoom: kind.isGhost
+            dependsOn: kind.isGhost ? .zoom : .none
         )
         if kind.isGhost { made.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 2)) }
         tiles[kind] = made
@@ -122,22 +135,35 @@ public final class RealityStage {
         tiles = [:]
         ground.model?.materials = [materials.ground]
         plates.material = materials.plate
+        (particles.material, streams.material) = (materials.particle, materials.particle)
         let light = theme.city.light
         sun.light = light.component
         sun.shadow = DirectionalLightComponent.Shadow(shadowProjection: .automatic(maximumDistance: Self.viewingDistance * 4), depthBias: 1)
         sun.look(at: .zero, from: light.direction, relativeTo: root)
     }
 
-    /// Puts RealityKit's camera where the stage's is.
-    private func look(through camera: Camera, size: CGSize) {
+    /// Puts RealityKit's camera where the stage's is, and gives how it's turned from looking level up the page.
+    private func look(through camera: Camera, size: CGSize) -> simd_quatf {
         let scale = Self.viewingDistance / Float(camera.distance(in: size))
         world.transform = Transform(
             scale: SIMD3(repeating: scale), translation: SIMD3(-Float(camera.center.x) * scale, 0, -Float(camera.center.y) * scale)
         )
-        // From looking level up the page: down by all but the pitch, then round by the heading.
+        // Down by all but the pitch, then round by the heading.
         let turn = simd_quatf(angle: -Float(camera.heading), axis: [0, 1, 0]) * simd_quatf(angle: Float(camera.pitch) - .pi / 2, axis: [1, 0, 0])
         self.camera.transform = Transform(rotation: turn, translation: turn.act([0, 0, Self.viewingDistance]))
         self.camera.camera.fieldOfViewInDegrees = Float(camera.fieldOfView * 180 / .pi)
+        return turn
+    }
+}
+
+extension Placement {
+    /// How `camera` sees the stage, when `turn` is how it's turned from looking level up the page.
+    init(_ camera: Camera, turn: simd_quatf, size: CGSize, pixelScale: CGFloat) {
+        unitsPerPoint = Float(1 / camera.scale)
+        unitsPerPixel = unitsPerPoint / Float(pixelScale)
+        let away = Float(camera.distance(in: size))
+        (right, up, back) = (SIMD4(turn.act([1, 0, 0]), 0), SIMD4(turn.act([0, 1, 0]), 0), SIMD4(turn.act([0, 0, 1]), 0))
+        eye = SIMD4(SIMD3(Float(camera.center.x), 0, Float(camera.center.y)) + turn.act([0, 0, away]), away)
     }
 }
 

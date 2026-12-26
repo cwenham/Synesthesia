@@ -124,6 +124,9 @@ public struct StageWire: Sendable, Equatable {
     /// How high its middle rises where it's seen at a tilt, in world units: a flow between hosts arcs over the ground. The
     /// flat view draws it on the ground.
     public var lift: CGFloat = 0
+    /// How high its ends are, seen so, such as for messages that fall from a tile's roof.
+    public var startHeight: CGFloat = 0
+    public var endHeight: CGFloat = 0
 
     /// An edge either side of a wire in the colour of what's behind it, so it reads as passing over what it crosses.
     public struct Casing: Sendable, Equatable {
@@ -168,9 +171,9 @@ public struct StageWire: Sendable, Equatable {
 
     /// How high the wire is `distance` along it.
     public func height(at distance: CGFloat) -> CGFloat {
-        guard lift != 0, length > 0 else { return 0 }
+        guard lift != 0 || startHeight != 0 || endHeight != 0, length > 0 else { return 0 }
         let t = min(max(distance / length, 0), 1)
-        return lift * 4 * t * (1 - t)
+        return startHeight + (endHeight - startHeight) * t + lift * 4 * t * (1 - t)
     }
 
     /// The distance from `point` to the nearest part of the wire, as it lies on the ground.

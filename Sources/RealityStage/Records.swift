@@ -1,4 +1,5 @@
 import CoreGraphics
+import MetalStage
 import RealityKit
 import Stage
 import simd
@@ -21,6 +22,9 @@ struct TileRecord: Equatable {
     var foot: Float
     var shape: Int32
     var flags: Int32
+    var firstStorey: Float
+    var storey: Float
+    var storeyLine: Float
     var padding = SIMD2<Float>()
 
     init(_ tile: StageTile, theme: Theme) {
@@ -40,6 +44,8 @@ struct TileRecord: Equatable {
         dashShare = look.ghostDashDuty
         bevel = look.bevelOpacity
         foot = city.footOpacity
+        // The first is above what a tile with nothing waiting has.
+        (firstStorey, storey, storeyLine) = (Float(theme.city.baseHeight), Float(theme.city.storey), city.storeyOpacity)
         shape = tile.shape.rawValue
         flags = (tile.isSelected ? 2 : 0) | (tile.isGated ? 16 : 0) | (tile.isDenying ? 32 : 0) | (tile.isCopy ? 64 : 0)
     }
@@ -63,8 +69,8 @@ struct PlateRecord: Equatable {
     var flags: Int32
     var padding = SIMD2<Float>()
 
-    init(_ region: StageRegion) {
-        fill = region.fill
+    init(_ region: StageRegion, theme: Theme) {
+        fill = theme.city.onGround(region.fill, over: theme.canvas.background)
         stroke = region.stroke
         center = SIMD2(Float(region.frame.midX), Float(region.frame.midY))
         extent = SIMD2(Float(region.frame.width / 2), Float(region.frame.height / 2))
@@ -112,7 +118,8 @@ struct WireRecord: Equatable {
         let look = theme.wires
         let usual = wire.width ?? look.width
         let width = wire.isHovered ? max(look.hoveredWidth, usual + 1.2) : usual
-        let color = wire.isHovered ? wire.color.mixed(with: theme.colors.highlight, by: look.hoverLighten) : wire.color
+        let own = theme.onCityGround(line: wire.color)
+        let color = wire.isHovered ? own.mixed(with: theme.colors.highlight, by: look.hoverLighten) : own
         let pieces = (0..<max(wire.points.count - 1, 0)).map { index in
             WireRecord(
                 color: color, a: SIMD2(wire.points[index]), b: SIMD2(wire.points[index + 1]),
@@ -124,7 +131,7 @@ struct WireRecord: Equatable {
         let edges = pieces.indices.filter { wire.lengths[$0] >= casing.inset && wire.lengths[$0 + 1] <= wire.length - casing.inset }
         return edges.map { index in
             var edge = pieces[index]
-            edge.color = casing.color
+            edge.color = theme.city.onGround(casing.color, over: theme.canvas.background)
             edge.width = width + casing.width * 2
             edge.dashLength = 0
             return edge
@@ -161,6 +168,18 @@ extension BoundingBox {
         self = wires.reduce(into: .empty) { box, wire in
             box.add((wire.a + wire.b) / 2, reach: simd_abs(wire.b - wire.a) / 2 + wire.width * Swift.max(unitsPerPoint, 1) * 2, from: 0, to: Swift.max(wire.heightA, wire.heightB) + unitsPerPoint * 2)
         }
+    }
+
+    init(_ particles: [ParticleInstance], unitsPerPoint: Float) {
+        self = particles.reduce(into: .empty) { box, particle in
+            box.add(particle.position, reach: SIMD2(repeating: particle.size * 4 + unitsPerPoint * 8), from: 0, to: particle.height + particle.size * 4 + unitsPerPoint * 8)
+        }
+    }
+
+    init(_ batch: StreamBatch, unitsPerPoint: Float) {
+        let size = (batch.streams.map(\.size).max() ?? 0) * 4 + unitsPerPoint * 8
+        let highest = batch.streams.map { Swift.max($0.startHeight, $0.endHeight) + $0.lift }.max() ?? 0
+        self = batch.points.reduce(into: .empty) { $0.add(SIMD2($1.x, $1.y), reach: SIMD2(repeating: size), from: 0, to: highest + size) }
     }
 
     private mutating func add(_ center: SIMD2<Float>, reach: SIMD2<Float>, from low: Float, to high: Float) {

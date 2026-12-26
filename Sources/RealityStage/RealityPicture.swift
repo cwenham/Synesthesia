@@ -34,7 +34,7 @@ public final class RealityPicture {
         descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
         descriptor.storageMode = .private
         guard let target = device.makeTexture(descriptor: descriptor) else { throw RealityStageError.noMemory }
-        let background = snapshot.background
+        let background = snapshot.theme.city.ground.color
         renderer.cameraSettings.colorBackground = .color(CGColor(srgbRed: CGFloat(background.x), green: CGFloat(background.y), blue: CGFloat(background.z), alpha: 1))
         let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: target))
         // What a frame changes in the scene may only show in the next.

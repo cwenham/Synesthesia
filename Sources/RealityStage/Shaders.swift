@@ -38,10 +38,11 @@ namespace rk = realitykit::surface::api;
 /// - Tiles: `local` is a point of the face from its middle, or how far round the side and up it a point is; `extent` half the
 ///   face's size, or the side's length and height; `a` the shape, flags, the outline's width, and how strong the bevel
 ///   is or -1 on a side; `b` the corner radius, the bevel's inset and the dashes' length and share, or on a side how strong the
-///   line round the foot is.
+///   line round the foot is, how high the first line between storeys is, how tall a storey is, and how strong those lines are.
 /// - Plates: `a` the shape, flags, the outline's width in pixels and the glow; `b` the corner radius and the glow's reach.
 /// - Wires: `local` along and across; `extent` the length and half the width; `b` the dashes' length and share, and how far
 ///   into a dash the segment starts.
+/// - Particles: `local` along and across; `extent` its radius; `a` its style.
 let stageVertexSource = #"""
 struct StageVertex {
     packed_float3 position;
@@ -57,7 +58,7 @@ struct StageVertex {
 
 /// The surfaces. Colours come in as the theme has them, in sRGB, and are mixed so, as the Metal stage does; RealityKit
 /// takes them linear.
-let surfaceShaderSource = "#include <metal_stdlib>\nusing namespace metal;\n" + surfacePrelude + shapeShaderSource + #"""
+let surfaceShaderSource = "#include <metal_stdlib>\nusing namespace metal;\n" + surfacePrelude + shapeShaderSource + particleShaderSource + #"""
 
 float3 linear(float3 c) {
     return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
@@ -67,6 +68,15 @@ float3 linear(float3 c) {
 void glowing(float4 color, realitykit::surface_parameters params) {
     rk::set_emissive_color(half3(linear(color.rgb)), params.data);
     rk::set_opacity(half(color.a), params.data);
+}
+
+/// The opacity that makes a colour over the ground as bright as the Metal stage has it: that mixes colours in sRGB, and
+/// RealityKit in linear light, where what's half clear, such as a halo, comes out brighter.
+float asMixedInSRGB(float3 color, float opacity, float3 ground) {
+    const float3 brightness = float3(0.2126, 0.7152, 0.0722);
+    float below = dot(linear(ground), brightness), range = dot(linear(color), brightness) - below;
+    if (abs(range) < 0.02) return opacity;
+    return saturate((dot(linear(mix(ground, color, opacity)), brightness) - below) / range);
 }
 
 /// A matt colour that the sun lights, over what comes from everywhere, with `lines` over it that shine by themselves.
@@ -100,7 +110,7 @@ struct TileSurface {
     float width;
     float bevel;
     bool isSide;
-    float foot;
+    float foot, firstStorey, storey, storeyLine;
     float radius, inset, dashLength, dashShare;
 };
 
@@ -109,7 +119,8 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     TileSurface t;
     t.local = rk::uv0(params.data); t.extent = rk::uv1(params.data);
     t.color = rk::uv2(params.data); t.line = rk::uv3(params.data);
-    t.shape = int(a.x + 0.5); t.flags = int(a.y + 0.5); t.width = a.z; t.bevel = a.w; t.isSide = a.w < -0.5; t.foot = b.x;
+    t.shape = int(a.x + 0.5); t.flags = int(a.y + 0.5); t.width = a.z; t.bevel = a.w; t.isSide = a.w < -0.5;
+    t.foot = b.x; t.firstStorey = b.y; t.storey = b.z; t.storeyLine = b.w;
     t.radius = b.x; t.inset = b.y; t.dashLength = b.z; t.dashShare = b.w;
     return t;
 }
@@ -123,6 +134,12 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
         float px = max(fwidth(t.local.y), 1e-5);
         float width = lineWidth(t.width, px) * 0.5;
         line = max(fill(t.extent.y - t.local.y - width, px), fill(t.local.y - width, px) * t.foot);
+        // A line between storeys, fading out once they're too close together to tell apart.
+        float storey = round((t.local.y - t.firstStorey) / max(t.storey, 1e-3));
+        if (t.storey > 0 && storey >= 0) {
+            float between = stroke(t.local.y - t.firstStorey - storey * t.storey, width, px);
+            line = max(line, between * t.storeyLine * smoothstep(3.0, 8.0, t.storey / px));
+        }
     } else {
         float d = sdShape(t.local, t.shape, t.extent, t.radius, t.radius);
         float px = max(fwidth(d), 1e-5);
@@ -191,20 +208,31 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     glowing(float4(color.rgb, color.a * coverage), params);
 }
 
+[[visible]] void particle_surface(realitykit::surface_parameters params) {
+    float2 local = rk::uv0(params.data);
+    float4 color = rk::uv2(params.data);
+    // Across it, since a streak seen end on is squashed along its length.
+    float px = max(length(float2(dfdx(local.y), dfdy(local.y))), 1e-5);
+    float alpha = particleAlpha(local, int(rk::uv4(params.data).x + 0.5), rk::uv1(params.data).x, px);
+    glowing(float4(color.rgb, asMixedInSRGB(color.rgb, color.a * alpha, rk::custom_parameter(params.data).yzw)), params);
+}
+
 [[visible]] void ground_surface(realitykit::surface_parameters params) {
     matt(rk::custom_parameter(params.data).yzw, float4(0), 1, params);
 }
 """#
 
 /// The kernels that write the meshes: each takes a list of records the stage made, and writes every record's vertices.
-let kernelSource = "#include <metal_stdlib>\nusing namespace metal;\n" + stageVertexSource + #"""
+let kernelSource = "#include <metal_stdlib>\nusing namespace metal;\n" + stageVertexSource + particleShaderSource + #"""
 
-/// How the view sees the ground at its middle, for what keeps its size on screen.
+/// How the view sees the ground at its middle, for what keeps its size on screen, and where from, for what faces it.
 struct Placement {
     float unitsPerPoint;
     float unitsPerPixel;
     uint verticesPerRecord;
     uint count;
+    float4 eye;             // and how far it is from the middle
+    float4 right, up, back; // the view's axes
 };
 
 /// Heights that keep what lies on the ground apart: a share of a point on screen, so it's as good at every zoom.
@@ -217,7 +245,8 @@ struct TileRecord {
     float dashLength, dashShare;
     float bevel, foot;
     int shape, flags;
-    float2 padding;
+    float firstStorey, storey, storeyLine;
+    float padding[3];
 };
 
 struct PrismVertex {
@@ -226,8 +255,8 @@ struct PrismVertex {
     float side, top, run, padding;
 };
 
-kernel void place_tiles(device StageVertex *out [[buffer(0)]], const device TileRecord *tiles [[buffer(1)]],
-                        constant Placement &p [[buffer(2)]], const device PrismVertex *prism [[buffer(3)]],
+kernel void place_tiles(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                        const device TileRecord *tiles [[buffer(2)]], const device PrismVertex *prism [[buffer(3)]],
                         constant float &around [[buffer(4)]], uint id [[thread_position_in_grid]]) {
     TileRecord t = tiles[id / p.verticesPerRecord];
     PrismVertex v = prism[id % p.verticesPerRecord];
@@ -241,7 +270,7 @@ kernel void place_tiles(device StageVertex *out [[buffer(0)]], const device Tile
     o.first = pack_float_to_unorm4x8(side ? t.side : t.face);
     o.second = pack_float_to_unorm4x8(t.line);
     o.a = half4(half(t.shape), half(t.flags), half(t.width), side ? half(-1) : half(t.bevel));
-    o.b = side ? half4(half(t.foot), 0, 0, 0) : half4(half(t.radius), half(t.inset), half(t.dashLength), half(t.dashShare));
+    o.b = side ? half4(half(t.foot), half(t.firstStorey), half(t.storey), half(t.storeyLine)) : half4(half(t.radius), half(t.inset), half(t.dashLength), half(t.dashShare));
     out[id] = o;
 }
 
@@ -255,8 +284,8 @@ struct PlateRecord {
 
 float2 corner(uint id) { return float2(float(id & 1), float((id >> 1) & 1)); }
 
-kernel void place_plates(device StageVertex *out [[buffer(0)]], const device PlateRecord *plates [[buffer(1)]],
-                         constant Placement &p [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+kernel void place_plates(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                         const device PlateRecord *plates [[buffer(2)]], uint id [[thread_position_in_grid]]) {
     PlateRecord r = plates[id / 4];
     bool glow = (r.flags & 2) != 0;
     float reach = glow ? r.reach : r.reach * p.unitsPerPoint;
@@ -285,8 +314,8 @@ struct WireRecord {
     float padding;
 };
 
-kernel void place_wires(device StageVertex *out [[buffer(0)]], const device WireRecord *wires [[buffer(1)]],
-                        constant Placement &p [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+kernel void place_wires(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                        const device WireRecord *wires [[buffer(2)]], uint id [[thread_position_in_grid]]) {
     WireRecord w = wires[id / 4];
     float2 delta = w.b - w.a;
     float length = metal::length(delta);
@@ -308,5 +337,42 @@ kernel void place_wires(device StageVertex *out [[buffer(0)]], const device Wire
     o.a = half4(0);
     o.b = half4(half(dash), half(w.dashShare), dash > 0 ? half(fmod(w.along, dash)) : 0, 0);
     out[id] = o;
+}
+
+/// A quad facing the view, turned the way the particle goes as it's seen. Lone ones are written by `place_particles`, a
+/// stream's by `place_streams`.
+StageVertex facing(Particle particle, uint id, constant Placement &p) {
+    float3 middle = float3(particle.position.x, particle.height + above(3, p), particle.position.y);
+    // As small as a pixel lets it be, where it is.
+    float px = p.unitsPerPixel * max(dot(p.eye.xyz - middle, p.back.xyz) / p.eye.w, 0.01);
+    float radius = max(particle.size, 0.9 * px);
+    float3 ahead = normalize(float3(particle.direction.x, particle.slope, particle.direction.y) + float3(1e-6, 0, 0));
+    float2 seen = float2(dot(ahead, p.right.xyz), dot(ahead, p.up.xyz));
+    float share = length(seen);
+    seen = share > 1e-4 ? seen / share : float2(1, 0);
+    float2 local = particle.size > 0 ? (corner(id) * 2 - 1) * particleExtent(particle.style, radius) : float2(0);
+    // A streak going toward the view or away looks shorter, down to a dot.
+    float squash = particle.style == 1 ? max(share, 0.4) : 1.0;
+    float3 along = p.right.xyz * seen.x + p.up.xyz * seen.y, across = p.right.xyz * seen.y - p.up.xyz * seen.x;
+    StageVertex o;
+    o.position = middle + along * local.x * squash + across * local.y;
+    o.normal = p.back.xyz;
+    o.local = local;
+    o.extent = float2(radius, 0);
+    o.first = pack_float_to_unorm4x8(particle.color);
+    o.second = 0;
+    o.a = half4(half(particle.style), 0, 0, 0);
+    o.b = half4(0);
+    return o;
+}
+
+kernel void place_particles(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                            const device Particle *particles [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    out[id] = facing(particles[id / 4], id, p);
+}
+
+kernel void place_streams(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]], constant Stream *streams [[buffer(2)]],
+                          constant float4 *points [[buffer(3)]], uint id [[thread_position_in_grid]]) {
+    out[id] = facing(streamed(int(id / 4), streams, int(p.count), points), id, p);
 }
 """#

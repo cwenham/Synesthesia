@@ -162,6 +162,19 @@ In `Stage`, with nothing RealityKit-specific:
 - **Particles under and over tiles:** depth now decides that. The `over` lists only need a slight lift.
 - **The four styles** (message, rate, fading, tracer) are one unlit `CustomMaterial`, with each particle's style carried in its vertices and drawn by `particle_fragment`'s code.
 
+**Done 26 December 2026,** in `RealityStage`, with two things you asked for after seeing step 3: storeys on the tiles' sides, and a lighter ground. What came out differently, and what later steps should know:
+
+- **Lone particles and streams have a mesh each,** both `RecordMesh`es. A `RecordList` says how many times a mesh repeats its pattern: once for each lone particle, and for streams once for each particle on their paths. The CPU sends a record for each stream and its path's points, as the Metal stage does. Each has room for 1,024 from the start, so a changing number rarely makes another mesh.
+- **Written once for both renderers,** in `MetalStage`'s `particleShaderSource`: where each of a stream's particles is, how large its quad is and how each style is drawn. The Flat view's pictures are the same as before to the bit, at three zooms.
+- **Only particles are written every frame.** They're also written again when the camera tilts, turns or pans, since they face it; tiles, plates and wires aren't.
+- **The ground doesn't write depth,** or it would hide the lower half of every particle on it. Nothing is under it. If step 8 gives it another material, keep that.
+- **A streak going toward the view or away is shorter,** down to a dot, so it seems to lie along its wire.
+- **Halos and streaks are as bright as the Flat view's:** RealityKit mixes colours in linear light, where what's half clear comes out brighter, so the surface corrects their opacity for the ground's colour.
+- **What happens at a tile happens at its height.** `StageWire` has a `startHeight` and an `endHeight`, so what a filter holds back is on its roof, what's dropped falls from the roof to the ground in front, and what expires rises from it like smoke. The messages waiting still heap on the wire coming in, on the ground.
+- **Storeys:** a line round a tile for each ten times as many messages (`CityLook.storey`, 24 units), above a ground floor that every tile has. So a tile's storeys give its queue's size: one is about 10, two about 100, three about 1,000. They fade out when they'd be too close together to tell apart.
+- **The ground's colour** is `CityLook.ground.color`, `#2E333E` to the Flat view's `#111216`. Plates, casings and dull wires (which had all but vanished) are lighter with it, by less the brighter they are to begin with, so bright colours stay as they were. Taps' colours never change. Tiles stay dark, so they stand out.
+- **For step 5:** the labels' dimmer grey (`Colors.detail`) has a contrast of 3.4 to 1 on a plate now, so it needs to be lighter in the City view. On a ground of `#4A5160`, which was tried too, it would be 2.2.
+
 ### 5. Text
 
 - **The glyph atlas is shared** with `MetalStage`, as a `LowLevelTexture`, with glyph quads in a `LowLevelMesh`, drawn by the distance-field `CustomMaterial` from step 0. Its edges take their size in pixels from `fwidth`, so they stay sharp when tilted, and the glyph data drops `pixelsPerTexel`.

@@ -81,7 +81,7 @@ let stageShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
 
-""" + shapeShaderSource + #"""
+""" + shapeShaderSource + particleShaderSource + #"""
 
 struct Uniforms {
     float2 viewSize;      // points
@@ -421,28 +421,6 @@ fragment float4 wire_fragment(SegmentOut in [[stage_in]], constant Uniforms& u [
 
 // MARK: Particles: single ones placed by the CPU, and streams placed here from a path, a spacing and a phase.
 
-struct Particle {
-    float4 color;
-    float2 position;
-    float2 direction;
-    float size;
-    int style;          // 0 message, 1 rate, 2 fading
-    float fade;
-    float padding;
-};
-
-struct Stream {
-    float4 color;
-    int pointStart;
-    int pointCount;
-    int firstInstance;
-    int style;
-    float spacing;
-    float phase;
-    float size;
-    float length;
-};
-
 struct ParticleOut {
     float4 position [[position]];
     float2 local;       // along and across, world units, from its middle
@@ -451,89 +429,34 @@ struct ParticleOut {
     int style [[flat]];
 };
 
-ParticleOut placeParticle(uint vid, float2 position, float2 direction, float size, int style, float4 color,
-                          constant Uniforms& u) {
-    float px = pixel(u);
-    float radius = max(size, 0.9 * px);
-    float2 extent = style == 1 ? float2(radius * 4.0, radius * 1.6) : float2(radius * 3.2, radius * 3.2);
-    float2 c = corners[vid] * 2 - 1;
-    float2 local = c * extent;
-    float2 normal = float2(-direction.y, direction.x);
+ParticleOut placeParticle(uint vid, Particle p, constant Uniforms& u) {
+    float radius = max(p.size, 0.9 * pixel(u));
+    float2 local = (corners[vid] * 2 - 1) * particleExtent(p.style, radius);
+    float2 normal = float2(-p.direction.y, p.direction.x);
     ParticleOut out;
-    out.position = toClip(position + direction * local.x + normal * local.y, u);
+    out.position = toClip(p.position + p.direction * local.x + normal * local.y, u);
     out.local = local;
-    out.color = color;
+    out.color = p.color;
     out.size = radius;
-    out.style = style;
+    out.style = p.style;
     return out;
 }
 
 vertex ParticleOut particle_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
                                    constant Particle* particles [[buffer(1)]]) {
-    Particle p = particles[iid];
-    return placeParticle(vid, p.position, p.direction, p.size, p.style, p.color, u);
+    return placeParticle(vid, particles[iid], u);
 }
 
 vertex ParticleOut stream_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
                                  constant Stream* streams [[buffer(1)]], constant float4* points [[buffer(2)]]) {
-    // The stream this particle belongs to: the last whose first instance is at or before it.
-    int low = 0, high = u.count - 1;
-    while (low < high) {
-        int middle = (low + high + 1) / 2;
-        if (streams[middle].firstInstance <= int(iid)) low = middle; else high = middle - 1;
-    }
-    Stream s = streams[low];
-    float along = s.phase + float(int(iid) - s.firstInstance) * s.spacing;
-    ParticleOut out;
-    if (along > s.length || s.pointCount < 2) {
-        out.position = float4(2, 2, 2, 1);
-        out.local = float2(0); out.color = float4(0); out.size = 0; out.style = 0;
-        return out;
-    }
-    // The segment of the path it's on.
-    int first = s.pointStart, last = s.pointStart + s.pointCount - 1;
-    while (last - first > 1) {
-        int middle = (first + last) / 2;
-        if (points[middle].z <= along) first = middle; else last = middle;
-    }
-    float4 a = points[first], b = points[last];
-    float span = max(b.z - a.z, 0.0001);
-    float t = clamp((along - a.z) / span, 0.0, 1.0);
-    float2 position = mix(a.xy, b.xy, t);
-    float2 direction = normalize(b.xy - a.xy + float2(0.00001, 0));
-    float4 color = s.color;
-    if (s.style == 2) color.a *= 1.0 - along / max(s.length, 1.0);
-    // Fade in and out at the ends, so particles don't pop.
-    color.a *= smoothstep(0.0, 6.0, along) * smoothstep(0.0, 6.0, s.length - along);
-    return placeParticle(vid, position, direction, s.size, s.style, color, u);
+    Particle p = streamed(int(iid), streams, u.count, points);
+    ParticleOut out = placeParticle(vid, p, u);
+    if (p.size <= 0) out.position = float4(2, 2, 2, 1);
+    return out;
 }
 
 fragment float4 particle_fragment(ParticleOut in [[stage_in]], constant Uniforms& u [[buffer(0)]]) {
-    float px = pixel(u);
-    float r = in.size;
-    float alpha;
-    if (in.style == 1) {
-        // A streak, brightest at its head.
-        float halfLength = r * 2.6;
-        float along = clamp(in.local.x, -halfLength, halfLength);
-        float d = length(float2(in.local.x - along, in.local.y));
-        float core = clamp(0.5 - (d - r * 0.75) / px, 0.0, 1.0);
-        float head = 0.25 + 0.75 * (along + halfLength) / (2 * halfLength);
-        alpha = core * head;
-    } else if (in.style == 3) {
-        // A real message: a ring round a bright core, with a glow, unlike the dots and streaks counts make.
-        float d = length(in.local);
-        float ring = clamp(0.5 - (abs(d - r) - max(r * 0.18, 0.6 * px)) / px, 0.0, 1.0);
-        float core = clamp(0.5 - (d - r * 0.38) / px, 0.0, 1.0);
-        float halo = exp(-(d * d) / (r * r * 2.5)) * 0.35;
-        alpha = max(max(ring, core), halo);
-    } else {
-        float d = length(in.local);
-        float core = clamp(0.5 - (d - r) / px, 0.0, 1.0);
-        float halo = in.style == 0 ? exp(-(d * d) / (r * r * 3.2)) * 0.5 : 0.0;
-        alpha = max(core, halo);
-    }
-    return premultiply(in.color.rgb, in.color.a * alpha);
+    return premultiply(in.color.rgb, in.color.a * particleAlpha(in.local, in.style, in.size, pixel(u)));
 }
 
 // MARK: Regions: the plates hosts and pipelines sit on when the Continuum is drawn whole, rounded rectangles (or
