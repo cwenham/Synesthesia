@@ -124,16 +124,20 @@ public struct Flow: Sendable {
 public enum StageFormat {
     public static func rate(_ value: Double) -> String {
         switch value {
-        case ..<0.05: "0/s"
-        case ..<10: String(format: "%.1f/s", value)
-        case ..<10_000: "\(Int(value.rounded()).formatted())/s"
-        case ..<1_000_000: String(format: "%.1fk/s", value / 1000)
-        default: String(format: "%.2fM/s", value / 1_000_000)
+        case ..<0.05: return "0/s"
+        case ..<10:
+            // By hand: these change many times a second on every tile, and a format takes far longer.
+            let tenths = Int((value * 10).rounded(.toNearestOrEven))
+            return "\(tenths / 10).\(tenths % 10)/s"
+        case ..<999.5: return "\(Int(value.rounded()))/s"
+        case ..<10_000: return "\(Int(value.rounded()).formatted())/s"
+        case ..<1_000_000: return String(format: "%.1fk/s", value / 1000)
+        default: return String(format: "%.2fM/s", value / 1_000_000)
         }
     }
 
     public static func count(_ value: Int64) -> String {
-        value.formatted()
+        0..<1000 ~= value ? "\(value)" : value.formatted()
     }
 
     /// Bytes, in the decimal units network speeds are given in: 812 B, 64 KB, 1.2 MB.

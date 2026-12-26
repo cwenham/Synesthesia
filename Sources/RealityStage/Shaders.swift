@@ -247,8 +247,49 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     glowing(float4(color.rgb, asMixedInSRGB(color.rgb, alpha, rk::custom_parameter(params.data).yzw)), params);
 }
 
+/// How much of the ground shows through the haze, `far` off in the camera's distances. It fades evenly down the view, not along
+/// the ground, most of which the horizon has in a line or two.
+float clearness(float far, float fadeFrom, float fadeTo) { return smoothstep(1 / fadeTo, 1 / fadeFrom, 1 / far); }
+
+/// How much of a dot of the grid a pixel has, `radius` pixels round wherever it is. The grid's a cell wide each way, and `across`
+/// and `down` are how far through it one pixel goes.
+float gridDot(float2 place, float2 across, float2 down, float radius) {
+    float2 from = place - round(place);
+    float area = across.x * down.y - across.y * down.x;
+    if (abs(area) < 1e-9) return 0;
+    float2 pixels = float2(from.x * down.y - from.y * down.x, from.y * across.x - from.x * across.y) / area;
+    return saturate(radius - length(pixels) + 0.5);
+}
+
+/// The ground, with its dots thinning out as they come closer together, to every fifth: 40 to 200 pixels apart wherever they are.
 [[visible]] void ground_surface(realitykit::surface_parameters params) {
-    matt(rk::custom_parameter(params.data).yzw, float4(0), 1, params);
+    float2 place = rk::uv0(params.data), fromEye = rk::uv1(params.data);
+    float4 a = rk::uv4(params.data);
+    float2 across = dfdx(place), down = dfdy(place);
+    float cell = 1 / max(max(length(across), length(down)), 1e-6);
+    float level = log(80 / cell) / log(5.0), fine = floor(level);
+    float spacing = pow(5.0, fine);
+    float dots = max(
+        gridDot(place / spacing, across / spacing, down / spacing, a.x) * (1 - smoothstep(0.3, 0.9, level - fine)),
+        gridDot(place / (spacing * 5), across / (spacing * 5), down / (spacing * 5), a.x)
+    );
+    // So dark and so even, its shades would show as bands, but for a grain finer than the eye sees.
+    float grain = fract(sin(dot(fromEye, float2(127.1, 311.7))) * 43758.55) - 0.5;
+    matt(mix(rk::uv2(params.data).rgb, rk::uv3(params.data).rgb, dots) + grain * 1.5 / 255, float4(0), 1, params);
+}
+
+/// The sky's colour over the ground, up to all of it far off. The ground can't be seen through instead: however clear, RealityKit
+/// would have the sun glare on it toward the horizon, and it would end in an edge.
+[[visible]] void haze_surface(realitykit::surface_parameters params) {
+    float4 a = rk::uv4(params.data);
+    float clear = clearness(length(float3(rk::uv1(params.data), a.y)), a.z, a.w);
+    glowing(float4(rk::custom_parameter(params.data).yzw, 1 - clear), params);
+}
+
+[[visible]] void star_surface(realitykit::surface_parameters params) {
+    float2 local = rk::uv0(params.data);
+    float4 color = rk::uv2(params.data);
+    glowing(float4(color.rgb, color.a * exp(-dot(local, local))), params);
 }
 """#
 
@@ -267,6 +308,9 @@ struct Placement {
 
 /// Heights that keep what lies on the ground apart: a share of a point on screen, so it's as good at every zoom.
 float above(int layer, constant Placement &p) { return float(layer) * 0.4 * p.unitsPerPoint; }
+
+/// What a mesh has past its last record, since it's told of a few more than there are: nothing, all of it in one place.
+StageVertex spare() { return StageVertex {}; }
 
 struct TileRecord {
     float4 face, side, line;
@@ -289,6 +333,7 @@ struct PrismVertex {
 kernel void place_tiles(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                         const device TileRecord *tiles [[buffer(2)]], const device PrismVertex *prism [[buffer(3)]],
                         uint id [[thread_position_in_grid]]) {
+    if (id / p.verticesPerRecord >= p.count) { out[id] = spare(); return; }
     TileRecord t = tiles[id / p.verticesPerRecord];
     PrismVertex v = prism[id % p.verticesPerRecord];
     bool side = v.side > 0.5;
@@ -326,6 +371,7 @@ float2 corner(uint id) { return float2(float(id & 1), float((id >> 1) & 1)); }
 
 kernel void place_plates(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                          const device PlateRecord *plates [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    if (id / 4 >= p.count) { out[id] = spare(); return; }
     PlateRecord r = plates[id / 4];
     bool glow = (r.flags & 2) != 0, faces = (r.flags & 4) != 0;
     float point = p.unitsPerPoint / (faces ? nearness(float3(r.anchor.x, 0, r.anchor.y), p) : 1.0);
@@ -357,6 +403,7 @@ struct WireRecord {
 
 kernel void place_wires(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                         const device WireRecord *wires [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    if (id / 4 >= p.count) { out[id] = spare(); return; }
     WireRecord w = wires[id / 4];
     float2 delta = w.b - w.a;
     float length = metal::length(delta);
@@ -409,6 +456,7 @@ StageVertex facing(Particle particle, uint id, constant Placement &p) {
 
 kernel void place_particles(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                             const device Particle *particles [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    if (id / 4 >= p.count) { out[id] = spare(); return; }
     out[id] = facing(particles[id / 4], id, p);
 }
 
@@ -419,6 +467,7 @@ kernel void place_streams(device StageVertex *out [[buffer(0)]], constant Placem
 
 kernel void place_glyphs(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                          const device Glyph *glyphs [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    if (id / 4 >= p.count) { out[id] = spare(); return; }
     Glyph g = glyphs[id / 4];
     float2 c = corner(id);
     StageVertex o;
@@ -427,6 +476,82 @@ kernel void place_glyphs(device StageVertex *out [[buffer(0)]], constant Placeme
     o.local = mix(g.uvMin, g.uvMax, c);
     o.extent = float2(g.spread, 0);
     o.first = pack_float_to_unorm4x8(g.color);
+    o.second = 0;
+    o.a = half4(0);
+    o.b = half4(0);
+    out[id] = o;
+}
+
+struct GroundRecord {
+    float4 color, grid;
+    float2 center, into;
+    float spacing, dotRadius, fadeFrom, fadeTo;
+};
+
+/// - Ground: `local` its place in the grid, in cells; `extent` how far it is along the ground from under the camera, `a` the
+///   dots' radius in pixels, how high the camera is, and where the ground fades: all but the dots in the camera's distances.
+kernel void place_ground(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                         constant GroundRecord *grounds [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    if (id / 4 >= p.count) { out[id] = spare(); return; }
+    GroundRecord g = grounds[id / 4];
+    float2 from = (corner(id) * 2 - 1) * g.fadeTo * 1.05 * p.eye.w;
+    StageVertex o;
+    o.position = float3(g.center.x + from.x, 0, g.center.y + from.y);
+    o.normal = float3(0, 1, 0);
+    o.local = g.into + from / g.spacing;
+    o.extent = (g.center + from - p.eye.xz) / p.eye.w;
+    o.first = pack_float_to_unorm4x8(g.color);
+    o.second = pack_float_to_unorm4x8(g.grid);
+    o.a = half4(half(g.dotRadius), half(p.eye.y / p.eye.w), half(g.fadeFrom), half(g.fadeTo));
+    o.b = half4(0);
+    out[id] = o;
+}
+
+struct Sky {
+    float4 color, tint;
+    float travel, size, brightness;
+    uint stars;
+    float fadeFrom, fadeTo;
+    float padding[2];
+};
+
+/// Three numbers from 0 to 1 for each star on each of its journeys.
+float3 scattered(uint star, uint journey, uint which) {
+    uint3 v = uint3(star, journey, which) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return float3(v >> 8u) / 16777216.0;
+}
+
+/// A star, on its way from up the page, over the city and away down it, then again somewhere new. It's drawn far beyond the
+/// ground, in the direction it's in.
+kernel void place_stars(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]], constant Sky *sky [[buffer(2)]],
+                        uint id [[thread_position_in_grid]]) {
+    out[id] = spare();
+    uint star = id / 4;
+    if (p.count == 0 || star >= sky->stars) return;
+    float age = sky->travel + scattered(star, 0, 0).x, along = fract(age);
+    uint journey = uint(age) % 100;
+    float3 place = scattered(star, journey, 1), own = scattered(star, journey, 2);
+    float3 at = float3(place.x * 2.4 - 1.2, place.y * 1.1 - 0.1, along * 2 - 1);
+    float near = 1 - saturate(length(at) / 1.4);
+    float3 toward = normalize(at);
+    // Over the ground they come out as it goes into the haze.
+    float ground = toward.y < 0 ? smoothstep(1 / sky->fadeTo, 1 / sky->fadeFrom, -toward.y * p.eye.w / p.eye.y) : 0;
+    toward *= 45 * p.eye.w;
+    float depth = -dot(toward, p.back.xyz) / p.eye.w;
+    if (depth <= 0) return;
+    float size = sky->size * mix(0.5, 1.2, near) * mix(0.6, 1.25, own.x), least = 0.7 * p.unitsPerPixel / p.unitsPerPoint;
+    float radius = max(size, least);
+    float shows = smoothstep(0.0, 0.15, along) * (1 - smoothstep(0.85, 1.0, along)) * mix(0.35, 1.0, near) * (1 - ground) * size / radius;
+    float2 local = (corner(id) * 2 - 1) * 2.2;
+    StageVertex o;
+    o.position = p.eye.xyz + toward + (p.right.xyz * local.x - p.up.xyz * local.y) * radius * p.unitsPerPoint * depth;
+    o.normal = p.back.xyz;
+    o.local = local;
+    o.extent = float2(0);
+    o.first = pack_float_to_unorm4x8(float4(own.y > 0.72 ? sky->tint.rgb : sky->color.rgb, saturate(shows * sky->brightness)));
     o.second = 0;
     o.a = half4(0);
     o.b = half4(0);

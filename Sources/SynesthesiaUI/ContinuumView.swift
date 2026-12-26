@@ -770,12 +770,17 @@ struct HostsTable: View {
     }
 }
 
-struct ModuleTable: View {
+package struct ModuleTable: View {
     let modules: [MeepModule]
     /// Whether the counts are current; rates are only shown while they are.
     let current: Bool
 
-    var body: some View {
+    package init(modules: [MeepModule], current: Bool) {
+        self.modules = modules
+        self.current = current
+    }
+
+    package var body: some View {
         Table(modules) {
             TableColumn("Module") { module in
                 HStack(spacing: 6) {

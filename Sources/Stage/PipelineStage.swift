@@ -188,7 +188,8 @@ public final class PipelineStage {
     /// Whoever makes the edits the canvas's gestures ask for.
     @ObservationIgnored public weak var editing: (any StageEditing)?
 
-    /// What's shown now, rebuilt each frame from the running pipeline or the text's graph.
+    /// What's shown now, from the running pipeline or the text's graph, rebuilt when either changes.
+    @ObservationIgnored private let shownWatch = ChangeWatch()
     @ObservationIgnored private var shownModules: [StageModule] = []
     @ObservationIgnored private var shownLinks: [StageLink] = []
     @ObservationIgnored private var moduleIndex: [String: Int] = [:]
@@ -226,7 +227,6 @@ public final class PipelineStage {
     public func place(at origin: CGPoint, animated: Bool) {
         guard origin != self.origin else { return }
         self.origin = origin
-        signature = ""
         if !animated { placesAtOnce = true }
     }
     /// While the stage is drawn as part of the Continuum, the camera the Continuum is seen with; the stage then
@@ -299,7 +299,6 @@ public final class PipelineStage {
         self.time = time
         adopt(Theme.current)
         advanceStars(by: elapsed)
-        rebuildShown()
         if let sharedCamera {
             viewSize = size
             camera = sharedCamera
@@ -477,16 +476,20 @@ public final class PipelineStage {
         fitted = true
     }
 
-    /// Lays the pipeline out, if it has changed, without drawing it, so the Continuum knows its size.
-    public func prepare(at time: Double) {
+    /// Lays the pipeline out, if it has changed, without drawing it, so the Continuum knows its size. Returns whether that changed.
+    func prepare(at time: Double) -> Bool {
         if self.time == 0 { self.time = time }
         adopt(Theme.current)
-        rebuildShown()
+        let size = bounds.size
         layOutIfChanged()
+        return bounds.size != size
     }
 
     /// The pipeline's tiles and labels, in world units: where its layout is, from ``origin``.
     public var layoutBounds: CGRect { bounds }
+
+    /// A tile's frame as laid out, eased or not.
+    func tileFrame(_ key: String) -> CGRect? { tiles[key].map { CGRect(origin: $0.frame.origin, size: $0.size) } }
 
     /// The tiles' frames as laid out, eased or not, for drawing a pipeline small.
     public var tileFrames: [(key: String, frame: CGRect, shape: TileShape, color: StageColor)] {
@@ -529,10 +532,57 @@ public final class PipelineStage {
 
     // MARK: Layout
 
-    /// Lays the pipeline out again when its modules or links change, easing tiles from where they were.
+    /// Lays the pipeline out again when its modules or links change, or moves it when the Continuum has, easing tiles from
+    /// where they were.
     private func layOutIfChanged() {
+        if shownWatch.isStale || signature.isEmpty {
+            if shownWatch.isStale { shownWatch.read { rebuildShown() } }
+            layOutIfDifferent()
+        }
+        if shift != CGVector(dx: origin.x, dy: origin.y) { moveToOrigin() }
+        placesAtOnce = false
+    }
+
+    /// Moves the layout as it is to where the Continuum puts it now.
+    private func moveToOrigin() {
+        let by = CGVector(dx: origin.x - shift.dx, dy: origin.y - shift.dy)
+        let eases = beginMove()
+        for key in tiles.keys {
+            tiles[key]!.from = eases ? drawnFrame(of: key) : nil
+            tiles[key]!.frame = tiles[key]!.frame.offsetBy(dx: by.dx, dy: by.dy)
+        }
+        bends = bends.mapValues { $0.map { CGPoint(x: $0.x + by.dx, y: $0.y + by.dy) } }
+        bounds = bounds.offsetBy(dx: by.dx, dy: by.dy)
+        shift = CGVector(dx: origin.x, dy: origin.y)
+        endMove(easing: eases)
+    }
+
+    /// Before its tiles are given new places: whether they ease there, rather than being put there.
+    private func beginMove() -> Bool {
+        let eases = !tiles.isEmpty && !placesAtOnce
+        placesAtOnce = false
+        oldBends = eases ? bends : [:]
+        return eases
+    }
+
+    /// Once they have them.
+    private func endMove(easing eases: Bool) {
+        wiresNeedRouting = true
+        guard eases else { return }
+        moving = Easing(from: 0, to: 1, start: time, duration: 0.8)
+        if !cameraMoved, viewSize.width > 0 {
+            cameraEasing = Easing(from: camera, to: destination.fitting(bounds, in: viewSize), start: time)
+        }
+    }
+
+    /// Where a tile's drawn now, on its way to its place or there.
+    private func drawnFrame(of key: String) -> CGRect? {
+        tiles[key].map { tile in tile.from.map { mix($0, tile.frame, CGFloat(moving?.progress(at: time) ?? 1)) } ?? tile.frame }
+    }
+
+    private func layOutIfDifferent() {
         let keys = shownModules.map(\.key)
-        let signature = "\(origin.x),\(origin.y)|" + keys.joined(separator: ",") + "|" + shownLinks.map { $0.port == .errors ? "\($0.key)!" : $0.key }.joined(separator: ",")
+        let signature = keys.joined(separator: ",") + "|" + shownLinks.map { $0.port == .errors ? "\($0.key)!" : $0.key }.joined(separator: ",")
             + "|" + shownModules.map { "\($0.role?.rawValue ?? "")\($0.label)\(detailText(for: $0))\(reading.crossings[$0.key]?.types ?? "")" }.joined(separator: ",")
         guard signature != self.signature else { return }
         self.signature = signature
@@ -589,17 +639,11 @@ public final class PipelineStage {
         shift = CGVector(dx: origin.x, dy: origin.y)
         let shifted = { (point: CGPoint) in CGPoint(x: point.x + self.shift.dx, y: point.y + self.shift.dy) }
 
-        let hadTiles = !tiles.isEmpty && !placesAtOnce
-        placesAtOnce = false
-        oldBends = hadTiles ? bends : [:]
+        let eases = beginMove()
         for (key, laid) in result.frames {
             let frame = laid.offsetBy(dx: shift.dx, dy: shift.dy)
             made[key]?.frame = frame
-            if hadTiles, let before = tiles[key] {
-                // Moves are eased, from where the tile is drawn now.
-                let drawnAt = before.from.map { mix($0, before.frame, CGFloat(moving?.progress(at: time) ?? 1)) } ?? before.frame
-                made[key]?.from = drawnAt
-            }
+            if eases { made[key]?.from = drawnFrame(of: key) }
         }
         tiles = made
         crossingPlaces = [:]
@@ -613,17 +657,11 @@ public final class PipelineStage {
         bends = Dictionary(shownLinks.map { ($0.key, levelBends(of: $0, in: result).map(shifted)) }, uniquingKeysWith: { first, _ in first })
         backward = result.backward
         bounds = result.bounds.offsetBy(dx: shift.dx, dy: shift.dy)
-        wiresNeedRouting = true
         let advice = reading.groups.compactMap { self.advice(on: $0) }
         if advice != self.advice { self.advice = advice }
         wireFlows = wireFlows.filter { key, _ in linkIndex[key] != nil }
         tileFlows = tileFlows.filter { key, _ in made[key] != nil }
-        if hadTiles {
-            moving = Easing(from: 0, to: 1, start: time, duration: 0.8)
-            if !cameraMoved, viewSize.width > 0 {
-                cameraEasing = Easing(from: camera, to: destination.fitting(bounds, in: viewSize), start: time)
-            }
-        }
+        endMove(easing: eases)
     }
 
     /// Where a wire bends: level past the tiles of each column it crosses, with its turns in the gaps between columns, so
@@ -739,13 +777,13 @@ public final class PipelineStage {
 
     /// What crosses the pipeline's edge at a module, with every type: nil for one that's neither an inlet nor an outlet.
     public func crossing(of key: String) -> EdgeCrossing? {
-        rebuildShown()
+        if shownWatch.isStale { rebuildShown() }
         return reading.crossings[key]
     }
 
     /// The Taps a hovered tile or wire is one of, and what there is to say about them.
     public func taps(at hit: StageHit) -> TapGroup? {
-        rebuildShown()
+        if shownWatch.isStale { rebuildShown() }
         switch hit {
         case .tile(let key): return reading.taps(with: key)
         case .wire(let key): return reading.taps(ofLink: key)

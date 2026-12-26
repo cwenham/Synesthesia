@@ -59,6 +59,28 @@ struct PipelineStageTests {
         #expect(snapshot.texts.contains { $0.string == "Orders" })
     }
 
+    @Test func movingAPipelineIsAsIfItHadBeenLaidOutThere() async throws {
+        let (pipeline, host, session) = try await simulated("warehouse")
+        defer { session.stop() }
+        let place = CGPoint(x: 900, y: -300)
+        let there = PipelineStage(pipeline: pipeline, host: host), moved = PipelineStage(pipeline: pipeline, host: host)
+        there.place(at: place, animated: false)
+        let expected = there.frame(at: 1, viewSize: size), before = moved.frame(at: 1, viewSize: size)
+        moved.place(at: place, animated: false)
+        let after = moved.frame(at: 1.1, viewSize: size)
+        func isSame(_ a: [CGPoint], _ b: [CGPoint]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.001 } }
+        #expect(isSame(after.tiles.map(\.frame.origin), expected.tiles.map(\.frame.origin)))
+        #expect(after.wires.map(\.id) == expected.wires.map(\.id))
+        #expect(zip(after.wires, expected.wires).allSatisfy { isSame($0.points, $1.points) })
+        #expect(moved.layoutBounds.origin == there.layoutBounds.origin)
+        // Eased, it goes from where it was, back to where it began.
+        moved.place(at: .zero, animated: true)
+        let setOff = moved.frame(at: 1.2, viewSize: size).tiles[0].frame.minX
+        let onItsWay = moved.frame(at: 1.4, viewSize: size).tiles[0].frame.minX, arrived = moved.frame(at: 3, viewSize: size).tiles[0].frame.minX
+        #expect(abs(setOff - after.tiles[0].frame.minX) < 1 && onItsWay < setOff && onItsWay > arrived)
+        #expect(abs(arrived - before.tiles[0].frame.minX) < 0.001)
+    }
+
     @Test func aScheduleIsShownInItsShortForm() async throws {
         var morning = PipelineSpec.ModuleSpec("Interval", .source, name: "Morning", rate: 5)
         morning.summary = "07:00 Mon–Fri"

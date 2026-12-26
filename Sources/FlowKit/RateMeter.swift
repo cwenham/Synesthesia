@@ -130,8 +130,15 @@ public struct RateHistory: Sendable, Equatable {
 /// reading takes the changed ones and reads every count again at its time, so a count that stopped changing has its
 /// rate fall to 0.
 public struct CountSet: Sendable, Equatable {
-    public private(set) var values: [String: Int64] = [:]
-    private var meters: [String: RateMeter] = [:]
+    private struct Count: Sendable, Equatable {
+        let name: String
+        var value: Int64
+        var meter: RateMeter
+    }
+
+    /// In order of their names. There are only ever a few, and thousands of sets, so looking through them is quicker than
+    /// working out where in a dictionary each is.
+    private var counts: [Count] = []
     /// When it was last read, in seconds on the clock its readings use.
     public private(set) var lastRead: Double?
     private let smoothing: Double
@@ -142,39 +149,57 @@ public struct CountSet: Sendable, Equatable {
 
     /// Takes the counts that changed, null for one that's gone, and reads all of them at `time`.
     public mutating func read(_ changed: [String: Int64?], at time: Double) {
-        for (key, value) in changed {
-            if let value { values[key] = value } else { values.removeValue(forKey: key) }
-        }
+        for (key, value) in changed { set(key, to: value) }
         read(at: time)
+    }
+
+    /// Takes the counts that changed as a list in the order of `names`, null for one that hasn't, and reads all of them at `time`.
+    public mutating func read(_ changed: [Int64?], named names: [String], at time: Double) {
+        for (name, value) in zip(names, changed) { if let value { set(name, to: value) } }
+        read(at: time)
+    }
+
+    private mutating func set(_ name: String, to value: Int64?) {
+        let index = counts.firstIndex { $0.name >= name } ?? counts.count
+        let isKnown = index < counts.count && counts[index].name == name
+        switch (isKnown, value) {
+        case (true, let value?): counts[index].value = value
+        case (true, nil): counts.remove(at: index)
+        case (false, let value?): counts.insert(Count(name: name, value: value, meter: RateMeter(smoothing: smoothing)), at: index)
+        case (false, nil): break
+        }
     }
 
     /// Reads every count at `time`, as unchanged since the last reading.
     public mutating func read(at time: Double) {
         lastRead = time
-        for (key, value) in values {
-            meters[key, default: RateMeter(smoothing: smoothing)].update(value, at: time)
-        }
+        for index in counts.indices { counts[index].meter.update(counts[index].value, at: time) }
     }
 
-    public subscript(key: String) -> Int64 { values[key] ?? 0 }
+    private func count(_ name: String) -> Count? { counts.first { $0.name == name } }
+
+    /// A count, or nil for one that hasn't been given.
+    public func value(_ key: String) -> Int64? { count(key)?.value }
+
+    public subscript(key: String) -> Int64 { value(key) ?? 0 }
 
     /// The rate a second of one count.
-    public func rate(_ key: String) -> Double { meters[key]?.rate ?? 0 }
+    public func rate(_ key: String) -> Double { count(key)?.meter.rate ?? 0 }
 
-    public var isEmpty: Bool { values.isEmpty }
+    public var isEmpty: Bool { counts.isEmpty }
 
     /// Takes another set's counts into this one, without their rise counting as new: a place folded into `*`, whose
     /// counts the daemon adds to `*`'s from now on.
     public mutating func carry(_ other: CountSet) {
-        for (key, value) in other.values {
-            values[key, default: 0] += value
-            meters[key]?.carry(value)
+        for other in other.counts {
+            set(other.name, to: self[other.name] + other.value)
+            // One that's new here has no reading to carry it into: its first is where it starts.
+            if let index = counts.firstIndex(where: { $0.name == other.name }) { counts[index].meter.carry(other.value) }
         }
     }
 
     public mutating func reset() {
-        values = [:]
-        meters = [:]
+        counts = []
         lastRead = nil
     }
 }

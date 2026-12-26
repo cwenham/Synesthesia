@@ -25,6 +25,11 @@ struct Sight {
         return shown.insetBy(dx: -reach, dy: -reach).intersects(CGRect(origin: .zero, size: viewSize))
     }
 
+    /// Whether something on the ground that's somewhere within `box` might come within `reach` view points of the view.
+    func sees(within box: CGRect, reach: CGFloat) -> Bool {
+        camera.viewRect(box, in: viewSize).insetBy(dx: -reach, dy: -reach).intersects(CGRect(origin: .zero, size: viewSize))
+    }
+
     /// How many view points a world unit takes at a point on the ground; nil behind the camera or further off than it sees,
     /// where there's nothing to draw or to label.
     func scale(at point: CGPoint) -> CGFloat? {

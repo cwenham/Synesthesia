@@ -3,7 +3,7 @@ import MetalStage
 import RealityKit
 import Stage
 
-/// The glyphs text is drawn from, in a texture RealityKit's materials can read: a copy of a ``GlyphAtlas``, made again on the GPU
+/// The glyphs text is drawn from, in a texture RealityKit's materials can read: a copy of the ``GlyphAtlas``, made again on the GPU
 /// when a glyph is drawn for the first time.
 @MainActor
 final class AtlasCopy {
@@ -14,7 +14,7 @@ final class AtlasCopy {
     private var copied = 0
 
     init(device: MTLDevice) throws {
-        guard let atlas = GlyphAtlas(device: device) else { throw RealityStageError.noMemory }
+        guard let atlas = GlyphAtlas.shared(on: device) else { throw RealityStageError.noMemory }
         self.atlas = atlas
         copy = try LowLevelTexture(descriptor: .init(
             pixelFormat: atlas.texture.pixelFormat, width: GlyphAtlas.side, height: GlyphAtlas.side, textureUsage: [.shaderRead, .shaderWrite]

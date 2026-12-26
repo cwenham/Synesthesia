@@ -513,6 +513,7 @@ public struct CityLook: Sendable, Equatable, Codable {
         /// Lighter than the flat view's background, so shadows show on it.
         public var color: StageColor
         public var grid: StageColor
+        /// In world units. Closer up there are dots at a fifth of it, and further off at five times it, and so on.
         public var gridSpacing: CGFloat
         /// Where it starts to fade and where it's gone, in multiples of how far the middle of the view is from the camera.
         public var fadeFrom: CGFloat
@@ -539,7 +540,7 @@ public struct CityLook: Sendable, Equatable, Codable {
         baseHeight: 10, tallest: 130, fullQueue: 100_000, heightSeconds: 1, storeyGlowSeconds: 1.6, quietLift: 0.08, busyLift: 0.24, smokeRise: 45, labelContrast: 4.5,
         tiles: Surface(face: 0.2, side: 0.3, footOpacity: 0.25, storeyOpacity: 0.4),
         light: Light(color: StageColor(hex: 0xFFF4E2), bearing: -40 * .pi / 180, elevation: 52 * .pi / 180, strength: 0.65),
-        ground: Ground(color: StageColor(hex: 0x2E333E), grid: StageColor(hex: 0x23262E), gridSpacing: 120, fadeFrom: 2.5, fadeTo: 7),
+        ground: Ground(color: StageColor(hex: 0x2E333E), grid: StageColor(hex: 0x4A5263), gridSpacing: 120, fadeFrom: 2.5, fadeTo: 7),
         tilt: Tilt(from: 0.12, to: 0.9, most: 52 * .pi / 180)
     )
 

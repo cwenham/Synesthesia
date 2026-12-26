@@ -385,11 +385,14 @@ public final class HostSession {
             let module = pipeline.module(key) ?? pipeline.addModule(key)
             module.apply(values, order: reading.order.modules, at: time)
         }
-        for module in pipeline.modules where part?.modules?[module.key] == nil && module.lastRead != nil && late(module.lastRead, modulesEvery) {
-            module.apply(nil, order: reading.order.modules, at: time)
+        // Most pipelines are too far away for their modules to be asked for, so don't look through those that aren't.
+        if modulesEvery != nil {
+            for module in pipeline.modules where late(module.lastRead, modulesEvery) && part?.modules?[module.key] == nil {
+                module.apply(nil, order: reading.order.modules, at: time)
+            }
         }
         let linksEvery = entry?.links["*"]
-        for link in pipeline.links {
+        for link in pipeline.links where linksEvery != nil || part?.links != nil {
             if let values = part?.links?[link.key] {
                 link.apply(values, at: time)
             } else if link.isCounted, late(link.lastRead, linksEvery) {
@@ -421,8 +424,9 @@ public final class HostSession {
                 }
             }
             if every == nil {
-                for module in pipeline.modules where module.placeKind == kind { module.placesFollowed = false }
+                for module in pipeline.modules where module.placesFollowed && module.placeKind == kind { module.placesFollowed = false }
             }
+            guard every != nil || !folded.isEmpty else { return }
             for module in pipeline.modules where module.placeKind == kind && changed?[module.key] == nil {
                 if let names = folded[module.key] {
                     module.apply(places: nil, kind: kind, order: order, folded: names, at: time)

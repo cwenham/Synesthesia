@@ -75,6 +75,51 @@ struct RealityStageTests {
         #expect(try hypot(#require(drawn).x - #require(expected).x, #require(drawn).y - #require(expected).y) < 1.5, "the same places, facing the same way")
     }
 
+    // MARK: Background
+
+    @Test func theGroundHasTheGridsDots() async throws {
+        var snapshot = StageSnapshot()
+        snapshot.theme.city.light.color = StageColor(1, 1, 1, 1)
+        // Far from the start of the grid, where its places have to stay fine.
+        snapshot.camera = Camera(center: CGPoint(x: -120 * 40_000, y: 120 * 7), scale: 1)
+        let look = snapshot.theme.city.ground
+        let image = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 2))
+        for (x, y) in [(0, 0), (1, 0), (-3, 2), (4, -1)] {
+            let dot = image.at(1100 + x * 240, 640 + y * 240)
+            #expect(isNear(dot, look.grid, within: 8), "\(x), \(y): \(dot)")
+        }
+        #expect(isNear(image.at(1100 + 100, 640 + 60), look.color, within: 3))
+    }
+
+    @Test func theGroundFadesIntoASkyWithStars() async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 1, pitch: Camera.maximumPitch)
+        let size = Self.pictures == nil ? size : CGSize(width: 1400, height: 860)
+        let empty = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
+        #expect(isNear(empty.at(300, 2), snapshot.background, within: 1), "the sky is the flat view's: \(empty.at(300, 2))")
+        // Down the left, toward the sun, whose glare would end the ground in an edge.
+        let steps = (3..<Int(size.height) / 2).map { row in abs(Int(empty.at(60, row)[1]) - Int(empty.at(60, row - 3)[1])) }
+        #expect(steps.max()! < 12, "no edge at the horizon: \(steps.max()!)")
+        #expect(isNear(empty.at(310, Int(size.height) - 40), snapshot.theme.city.ground.color, within: 12))
+        (snapshot.starOpacity, snapshot.starTravel) = (1, 0.4)
+        let drawn = try await picture.image(of: snapshot, size: size, pixelScale: 1)
+        save(drawn, as: "city-sky")
+        let sky = try pixels(drawn), limit = Int(size.height) / 2
+        // Along the top, above where the ground is gone; and nowhere on the ground.
+        let (above, below) = await Task.detached {
+            (sky.count { $0.min()! > 60 }, (limit..<sky.height).reduce(0) { sum, row in sum + (0..<sky.width).count { sky.at($0, row).min()! > 70 } })
+        }.value
+        #expect(above > 40 && below == 0, "\(above) bright pixels, \(below) of them on the ground")
+        // From above it's all ground, so there's nothing to draw.
+        let stage = try await picture.stage
+        snapshot.camera.pitch = 0.4
+        _ = try stage.show(snapshot, size: size, pixelScale: 1)
+        let before = stage.work
+        snapshot.starTravel = 0.5
+        try stage.show(snapshot, size: size, pixelScale: 1)
+        #expect(stage.work == before)
+    }
+
     // MARK: Places
 
     @Test(arguments: [(0.0, 0.0), (0.8, 0.0), (0.9, 0.7)])
@@ -174,12 +219,12 @@ struct RealityStageTests {
         #expect(try work { $0.tiles[3].height = 40 } == .init(rebuilt: 0, placed: 1))
         #expect(try work { $0.tiles[3].isSelected = true } == .init(rebuilt: 0, placed: 2), "the tile, and its glow")
         #expect(try work { $0.tiles.removeLast(5) } == .init(rebuilt: 0, placed: 1), "tiles going leave room")
-        #expect(try work { $0.camera.center.x = 60 } == .init(), "panning moves the whole stage")
+        #expect(try work { $0.camera.center.x = 60 } == .init(rebuilt: 0, placed: 1), "panning moves the whole stage, and the ground under it")
         #expect(try work { $0.camera.scale = 2 }.rebuilt == 0)
         #expect(try work { $0.tiles += $0.tiles + $0.tiles }.rebuilt == 1)
         _ = try work { $0.particles = [StageParticle(position: .zero, color: StageColor(1, 1, 1, 1), size: 3, style: .message)] }
         #expect(try work { _ in } == .init(), "a message that's still")
-        #expect(try work { $0.camera.pitch = 0.5 } == .init(rebuilt: 0, placed: 1), "only the message turns to face the view")
+        #expect(try work { $0.camera.pitch = 0.5 } == .init(rebuilt: 0, placed: 2), "only the message turns to face the view, and the ground reaches further")
     }
 
     @Test func aRunningPipelineIsNeverRebuilt() async throws {
@@ -245,6 +290,10 @@ struct RealityStageTests {
             for (index, _) in last.tiles.enumerated() { last.raise(index, to: Theme.standard.city.height(queued: [0, 5, 100, 3000, 100_000][index % 5])) }
             let tilted = try await picture.image(of: last, size: size)
             save(tilted, as: "city-\(name)-tilted")
+            if name == "orders", Self.pictures != nil {
+                (last.camera.pitch, last.starOpacity, last.starTravel) = (76 * .pi / 180, 1, 3.3)
+                save(try await picture.image(of: last, size: size), as: "city-\(name)-low")
+            }
             let image = try pixels(tilted)
             #expect(await Task.detached { image.middle { $0.max()! > 180 } }.value != nil, "outlines are drawn")
         }
