@@ -50,6 +50,13 @@ public final class RealityStage {
     private let wires: RecordMesh<[WireRecord]>
     private let particles: RecordMesh<[ParticleInstance]>
     private let streams: RecordMesh<StreamBatch>
+    /// What faces the camera with the text: meters, and the plates behind labels. Endpoints' markers are with them, though
+    /// they lie on the ground, to be over the flows that end at them.
+    private let signs: RecordMesh<[PlateRecord]>
+    private let glyphs: RecordMesh<[GlyphInstance]>
+    private let atlas: AtlasCopy
+    /// Labels' colours as they're drawn, by what the stage has.
+    private var labelColors: [StageColor: StageColor] = [:]
     private var theme: Theme?
 
     /// How far the camera is from the middle of the view, in RealityKit's metres. The zoom changes the stage's size instead, so
@@ -60,12 +67,15 @@ public final class RealityStage {
         guard let device, let queue = device.makeCommandQueue() else { throw RealityStageError.noGPU }
         self.queue = queue
         kernels = try Kernels(device: device)
-        materials = try Materials(device: device)
+        atlas = try AtlasCopy(device: device)
+        materials = try Materials(device: device, atlas: atlas.resource)
         plates = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .zoom)
         wires = RecordMesh(kernel: kernels.wires, pattern: .quad, material: materials.wire, dependsOn: .zoom)
         // Their number is always changing, so there's room from the start.
         particles = RecordMesh(kernel: kernels.particles, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
         streams = RecordMesh(kernel: kernels.streams, pattern: .quad, material: materials.particle, dependsOn: .camera, leastRoom: 1024)
+        signs = RecordMesh(kernel: kernels.plates, pattern: .quad, material: materials.plate, dependsOn: .camera, leastRoom: 128)
+        glyphs = RecordMesh(kernel: kernels.glyphs, pattern: .quad, material: materials.glyph, dependsOn: .camera, leastRoom: 2048)
         // Far enough to pass for the horizon.
         ground = ModelEntity(mesh: .generatePlane(width: 400, depth: 400), materials: [materials.ground])
         camera.camera.fieldOfViewOrientation = .vertical
@@ -73,12 +83,14 @@ public final class RealityStage {
         wires.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 1))
         streams.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 3))
         particles.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 4))
-        world.children.append(contentsOf: [plates.entity, wires.entity, streams.entity, particles.entity])
+        signs.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 5))
+        glyphs.entity.components.set(ModelSortGroupComponent(group: onTheGround, order: 6))
+        world.children.append(contentsOf: [plates.entity, wires.entity, streams.entity, particles.entity, signs.entity, glyphs.entity])
         root.children.append(contentsOf: [world, ground, sun, camera])
     }
 
-    /// The order what lies flat on the ground is drawn in, since it's too close together to go by its distance, and then the
-    /// particles, which go along it.
+    /// The order what lies flat on the ground is drawn in, since it's too close together to go by its distance, then the
+    /// particles, which go along it, and labels over them all. Tiles in front of any of them hide them.
     private let onTheGround = ModelSortGroup(depthPass: nil)
 
     /// Brings the scene to what `snapshot` shows, for a view of `size` points with `pixelScale` pixels to a point.
@@ -94,7 +106,8 @@ public final class RealityStage {
             let records = (kinds[kind] ?? []).map { TileRecord($0, theme: snapshot.theme) }
             note(try mesh(for: kind, theme: snapshot.theme).show(records, placement: placement, bounds: BoundingBox(records), using: commands))
         }
-        let plateRecords = snapshot.regions.map { PlateRecord($0, theme: snapshot.theme) } + snapshot.tiles.compactMap { PlateRecord(glowOf: $0, theme: snapshot.theme) }
+        let plateRecords = snapshot.regions.filter { $0.anchor == nil }.map { PlateRecord($0, theme: snapshot.theme) }
+            + snapshot.tiles.compactMap { PlateRecord(glowOf: $0, theme: snapshot.theme) }
         note(try plates.show(plateRecords, placement: placement, bounds: BoundingBox(plateRecords, unitsPerPoint: unitsPerPoint), using: commands))
         let wireRecords = (snapshot.wires + snapshot.arrows).flatMap { WireRecord.pieces(of: $0, theme: snapshot.theme) }
         note(try wires.show(wireRecords, placement: placement, bounds: BoundingBox(wireRecords, unitsPerPoint: unitsPerPoint), using: commands))
@@ -103,7 +116,22 @@ public final class RealityStage {
         note(try streams.show(batch, placement: placement, bounds: BoundingBox(batch, unitsPerPoint: unitsPerPoint), using: commands))
         let singles = (snapshot.particles + snapshot.overParticles).map(ParticleInstance.init)
         note(try particles.show(singles, placement: placement, bounds: BoundingBox(singles, unitsPerPoint: unitsPerPoint), using: commands))
+        let signRecords = (snapshot.regions.filter { $0.anchor != nil } + snapshot.labelPlates).map { PlateRecord($0, theme: snapshot.theme) }
+        note(try signs.show(signRecords, placement: placement, bounds: BoundingBox(signRecords, unitsPerPoint: unitsPerPoint), using: commands))
+        let glyphRecords = atlas.glyphs(of: snapshot.texts.map { readable($0, theme: snapshot.theme) })
+        try atlas.update(using: commands)
+        note(try glyphs.show(glyphRecords, placement: placement, bounds: BoundingBox(glyphRecords), using: commands))
         commands.commit()
+    }
+
+    /// The same text in a colour that's easy to read on the city's ground.
+    private func readable(_ text: StageText, theme: Theme) -> StageText {
+        var text = text
+        let solid = text.color.with(alpha: 1)
+        let color = labelColors[solid] ?? theme.onCityGround(text: solid)
+        labelColors[solid] = color
+        text.color = color.with(alpha: text.color.w)
+        return text
     }
 
     private func note<Records>(_ change: RecordMesh<Records>.Change) {
@@ -134,7 +162,8 @@ public final class RealityStage {
         for mesh in tiles.values { mesh.entity.removeFromParent() }
         tiles = [:]
         ground.model?.materials = [materials.ground]
-        plates.material = materials.plate
+        labelColors = [:]
+        (plates.material, signs.material, glyphs.material) = (materials.plate, materials.plate, materials.glyph)
         (particles.material, streams.material) = (materials.particle, materials.particle)
         let light = theme.city.light
         sun.light = light.component

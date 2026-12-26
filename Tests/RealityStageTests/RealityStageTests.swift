@@ -201,11 +201,12 @@ struct RealityStageTests {
         let size = Self.pictures == nil ? CGSize(width: 560, height: 344) : CGSize(width: 1400, height: 860)
         for name in ["orders", "warehouse"] {
             canvas.show(MeepAddress(host: "sim", pipeline: name), animated: false)
-            var last = try await settle(canvas, size: size, seconds: 1.5)
-            let level = try await picture.image(of: last, size: size)
+            canvas.camera.pitch = 0
+            let level = try await picture.image(of: settle(canvas, size: size, seconds: 1.5), size: size)
             save(level, as: "city-\(name)-map")
+            canvas.camera.pitch = 0.9
+            var last = try await settle(canvas, size: size, seconds: 0.1)
             for (index, _) in last.tiles.enumerated() { last.raise(index, to: Theme.standard.city.height(queued: [0, 5, 100, 3000, 100_000][index % 5])) }
-            last.camera.pitch = 0.9
             let tilted = try await picture.image(of: last, size: size)
             save(tilted, as: "city-\(name)-tilted")
             let image = try pixels(tilted)
@@ -213,9 +214,8 @@ struct RealityStageTests {
         }
         try await drawTangle(size: size)
         canvas.show(nil, animated: false)
-        var mesh = try await settle(canvas, size: size, seconds: 1.5)
-        mesh.camera.pitch = 0.7
-        save(try await picture.image(of: mesh, size: size), as: "city-mesh-tilted")
+        canvas.camera.pitch = 0.7
+        save(try await picture.image(of: settle(canvas, size: size, seconds: 1.5), size: size), as: "city-mesh-tilted")
     }
 
     /// Copies, casings and dashed wires, with one tile a ghost, one hovered over, one selected and one failing.
@@ -231,6 +231,63 @@ struct RealityStageTests {
         tangle.tiles[3].flash = 1
         tangle.camera.pitch = 0.6
         save(try await picture.image(of: tangle, size: size), as: "city-tangled-tilted")
+    }
+
+    // MARK: Text and storeys
+
+    /// Text is where the stage says it's seen, which is where the pointer finds it: turned to face the camera about what it's
+    /// a label of.
+    @Test(arguments: [(0.0, 0.0), (0.8, 0.0), (1.1, 0.7), (0.6, 3.0)])
+    func textIsWhereTheStagePutsIt(pitch: Double, heading: Double) async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: CGPoint(x: 5000, y: -3000), scale: 1.2, pitch: pitch, heading: heading)
+        let anchor = CGPoint(x: 5060, y: -3050), font = StageFont(size: 40, weight: .semibold), string = "HHHH"
+        let origin = CGPoint(x: anchor.x + 10, y: anchor.y + 60)
+        snapshot.texts = [StageText(string, at: origin, of: anchor, font: font, color: StageColor(1, 1, 1, 1))]
+        // Capitals fill about 0.7 of a font's size above its baseline.
+        let width = TextShaper.shared.width(of: string, font: font)
+        let label = CGRect(x: origin.x, y: origin.y - 28, width: width, height: 28)
+        let area = Sight(snapshot.camera, in: size).area(ofLabel: label, of: anchor)
+        for renderer in ["city", "map"] where renderer == "city" || pitch == 0 {
+            let image = try pixels(renderer == "city" ? await picture.image(of: snapshot, size: size, pixelScale: 1)
+                : #require(StageRenderer()?.image(of: snapshot, size: size, pixelScale: 1)))
+            let found = try #require(await Task.detached { image.middle { $0.min()! > 170 } }.value)
+            #expect(abs(found.x - area.midX) < 4 && abs(found.y - area.midY) < 3, "\(renderer): \(found) for \(area)")
+        }
+    }
+
+    /// Letters met for the first time are drawn too, though the atlas's copy was made before them.
+    @Test func newLettersAreDrawn() async throws {
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 2)
+        for string in ["Æ", "Þ", "ß"] {
+            snapshot.texts = [StageText(string, at: CGPoint(x: -20, y: 20), font: StageFont(size: 60, weight: .medium), color: StageColor(1, 1, 1, 1))]
+            let image = try pixels(await picture.image(of: snapshot, size: size, pixelScale: 1))
+            #expect(await Task.detached { image.count { $0.min()! > 170 } }.value > 300, "\(string)")
+        }
+    }
+
+    @Test func aNewStoreysLineGlows() async throws {
+        let look = Theme.standard.city, color = StageColor(0.2, 0.8, 0.4, 1)
+        var snapshot = StageSnapshot()
+        snapshot.camera = Camera(center: .zero, scale: 3, pitch: 1.1)
+        var tile = StageTile(id: "m1", shape: .rectangle, frame: CGRect(x: -54, y: -26, width: 108, height: 52), color: color, height: look.baseHeight + 3.4 * look.storey)
+        // Halfway along the near wall, at a line and between two.
+        func wall(_ storeys: Double, in image: PictureBytes) -> Int {
+            let place = snapshot.camera.viewPoint(CGPoint(x: 0, y: 26), height: look.baseHeight + storeys * look.storey, in: size)
+            return (-2...2).map { Int(image.at(Int(place.x), Int(place.y) + $0)[1]) }.max()!
+        }
+        var brightness: [[Int]] = []
+        for glow in [0, 0.5, 1] as [Float] {
+            tile.storeyGlow = [0, 0, 0, glow]
+            snapshot.tiles = [tile]
+            let image = try await picture.image(of: snapshot, size: size, pixelScale: 1)
+            save(image, as: "city-glow-\(Int(glow * 100))")
+            let drawn = try pixels(image)
+            brightness.append([3, 2.5, 2].map { wall($0, in: drawn) })
+        }
+        #expect(brightness[1][0] > brightness[0][0] + 10 && brightness[2][0] > brightness[1][0] + 10, "the line, as its glow does: \(brightness)")
+        #expect(brightness[2][2] - brightness[0][2] < 10, "and not the others: \(brightness)")
     }
 
     // MARK: Helpers

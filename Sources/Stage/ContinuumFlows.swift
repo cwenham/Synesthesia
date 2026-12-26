@@ -223,10 +223,11 @@ extension ContinuumStage {
             id: "continuum", frame: frame, cornerRadius: min(frame.width, frame.height) * 0.3,
             fill: look.region.with(alpha: 0.035 * strength), stroke: look.region.with(alpha: 0.55 * strength), strokeWidth: 1.2, isDashed: true
         ))
-        let corner = CGPoint(x: frame.minX + frame.width * 0.12, y: frame.minY)
+        let viewed = ViewedRect(frame, heading: camera.heading)
+        let corner = viewed.point(across: viewed.width * 0.12, nearer: 0)
         if plate < 0.95, let scale = sight.scale(at: corner) {
             snapshot.texts.append(StageText(
-                "The Continuum", at: CGPoint(x: corner.x, y: corner.y + 26 / scale), font: look.groupFont.drawn(at: scale),
+                "The Continuum", at: CGPoint(x: corner.x, y: corner.y + 26 / scale), of: corner, font: look.groupFont.drawn(at: scale),
                 color: theme.colors.detail.with(alpha: 0.8 * (1 - plate))
             ))
         }
@@ -345,7 +346,8 @@ extension ContinuumStage {
             let titleWidth = TextShaper.shared.width(of: title, font: look.labelFont) / scale
             let lineWidth = TextShaper.shared.width(of: line, font: look.detailFont) / scale
             let widest = max(titleWidth, lineWidth)
-            let angle = endpointAngles[endpoint.id] ?? 0
+            // As it's seen, so its label is on the outside whichever way the view is turned.
+            let angle = (endpointAngles[endpoint.id] ?? 0) - Double(camera.heading)
             let gap = 8 / scale
             let tile = "endpoint:\(endpoint.id)"
             let titleOrigin: CGPoint, lineOrigin: CGPoint, area: CGRect
@@ -363,8 +365,8 @@ extension ContinuumStage {
                 area = CGRect(x: right ? point.x + radius + gap : point.x - radius - gap - widest, y: point.y - 15 / scale, width: widest, height: 34 / scale)
             }
             let texts = [
-                StageText(title, at: titleOrigin, font: look.labelFont.drawn(at: scale), color: endpoint.isDeclaredOnly ? theme.colors.detail : theme.colors.title, tile: tile),
-                StageText(line, at: lineOrigin, font: look.detailFont.drawn(at: scale), color: theme.colors.detail, tile: tile),
+                StageText(title, at: titleOrigin, of: point, font: look.labelFont.drawn(at: scale), color: endpoint.isDeclaredOnly ? theme.colors.detail : theme.colors.title, tile: tile),
+                StageText(line, at: lineOrigin, of: point, font: look.detailFont.drawn(at: scale), color: theme.colors.detail, tile: tile),
             ]
             labels.append(NodeLabel(texts: texts, area: sight.area(ofLabel: area, of: point), node: camera.viewRect(frame, in: viewSize), importance: endpoint.traffic + (endpoint.kind == .otherMeep ? 0.5 : 0)))
         }
@@ -379,7 +381,7 @@ extension ContinuumStage {
             let font = look.groupFont
             let width = TextShaper.shared.width(of: domain, font: font) / scale
             let origin = CGPoint(x: out.x - width / 2, y: out.y)
-            let text = StageText(domain, at: origin, font: font.drawn(at: scale), color: theme.colors.detail.with(alpha: 0.9), tile: "domain:\(domain)")
+            let text = StageText(domain, at: origin, of: out, font: font.drawn(at: scale), color: theme.colors.detail.with(alpha: 0.9), tile: "domain:\(domain)")
             let area = sight.area(ofLabel: CGRect(x: origin.x, y: origin.y - 13 / scale, width: width, height: 16 / scale), of: out)
             labels.append(NodeLabel(texts: [text], area: area, node: .zero, importance: -1))
         }

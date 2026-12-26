@@ -10,9 +10,11 @@ struct Materials {
     private(set) var plate: CustomMaterial
     private(set) var wire: CustomMaterial
     private(set) var particle: CustomMaterial
+    private(set) var glyph: CustomMaterial
     private(set) var ground: CustomMaterial
 
-    init(device: MTLDevice) throws {
+    /// `atlas` holds the glyphs that text is drawn from.
+    init(device: MTLDevice, atlas: TextureResource) throws {
         let library = try device.makeLibrary(source: surfaceShaderSource, options: nil)
         func material(_ name: String, _ lighting: CustomMaterial.LightingModel, isFlat: Bool = false) throws -> CustomMaterial {
             var material = try CustomMaterial(surfaceShader: .init(named: name, in: library), lightingModel: lighting)
@@ -28,6 +30,8 @@ struct Materials {
         plate = try material("plate_surface", .lit, isFlat: true)
         wire = try material("wire_surface", .unlit, isFlat: true)
         particle = try material("particle_surface", .unlit, isFlat: true)
+        glyph = try material("glyph_surface", .unlit, isFlat: true)
+        glyph.custom.texture = .init(atlas)
         ground = try material("ground_surface", .lit)
         // Nothing's under it, so it needn't hide anything: a particle facing the view would lose its lower half in it.
         ground.writesDepth = false
@@ -40,6 +44,7 @@ struct Materials {
         tile.custom.value = [everywhere, error.x, error.y, error.z]
         plate.custom.value = [everywhere, 0, 0, 0]
         particle.custom.value = [everywhere, land.x, land.y, land.z]
+        glyph.custom.value = [everywhere, land.x, land.y, land.z]
         ground.custom.value = [everywhere, land.x, land.y, land.z]
     }
 }
@@ -52,6 +57,7 @@ struct Kernels {
     let wires: MTLComputePipelineState
     let particles: MTLComputePipelineState
     let streams: MTLComputePipelineState
+    let glyphs: MTLComputePipelineState
 
     init(device: MTLDevice) throws {
         let library = try device.makeLibrary(source: kernelSource, options: nil)
@@ -64,13 +70,12 @@ struct Kernels {
         wires = try kernel("place_wires")
         particles = try kernel("place_particles")
         streams = try kernel("place_streams")
+        glyphs = try kernel("place_glyphs")
     }
 
     /// The pattern ``tiles`` follows for tiles shaped as `prism` is.
     func pattern(for prism: Prism) throws -> Pattern {
-        var around = prism.around
-        guard let vertices = tiles.device.makeBuffer(bytes: prism.vertices, length: prism.vertices.count * MemoryLayout<Prism.Vertex>.stride, options: .storageModeShared),
-              let length = tiles.device.makeBuffer(bytes: &around, length: MemoryLayout<Float>.stride, options: .storageModeShared) else { throw RealityStageError.noMemory }
-        return Pattern(vertices: prism.vertices.count, indices: prism.indices, buffers: [vertices, length])
+        guard let vertices = tiles.device.makeBuffer(bytes: prism.vertices, length: prism.vertices.count * MemoryLayout<Prism.Vertex>.stride, options: .storageModeShared) else { throw RealityStageError.noMemory }
+        return Pattern(vertices: prism.vertices.count, indices: prism.indices, buffers: [vertices])
     }
 }

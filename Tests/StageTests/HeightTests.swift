@@ -247,6 +247,76 @@ struct TiltedContinuumTests {
         #expect(canvas.hit(at: snapshot.camera.viewPoint(CGPoint(x: tall.frame.midX, y: tall.frame.minY - 20), in: size)) == .pipeline(MeepAddress(host: "sim", pipeline: "busy")))
     }
 
+    @Test func aNewStoreyGlowsForAMoment() {
+        let look = Theme.standard.city
+        var storeys = Storeys()
+        func reach(_ storey: CGFloat, at time: Double) -> SIMD4<Float> {
+            storeys.follow(look.baseHeight + storey * look.storey, look: look, at: time)
+            return storeys.glow(at: time, look: look)
+        }
+        #expect(reach(1.5, at: 0) == .zero, "it was that tall when first seen")
+        #expect(reach(1.9, at: 1) == .zero)
+        #expect(reach(2, at: 2) == [0, 0, 1, 0])
+        let fading = reach(2.1, at: 2 + look.storeyGlowSeconds / 2)
+        #expect(abs(fading.z - 0.5) < 0.01)
+        #expect(reach(1.9, at: 10) == .zero && reach(2, at: 11) == .zero, "wavering about a line isn't growing")
+        #expect(reach(1.5, at: 12) == .zero && reach(2, at: 13) == [0, 0, 1, 0], "but coming back to it is")
+        #expect(reach(5, at: 20) == [1, 1, 0, 1], "every line it passes")
+        #expect(reach(0, at: 30) == .zero, "none for falling")
+    }
+
+    @Test func labelsStandOutFromTheCitysGround() {
+        let theme = Theme.standard
+        let plate = theme.city.onGround(theme.continuum.districtFill, over: theme.canvas.background)
+        for color in [theme.colors.detail, theme.colors.title] + ([.source, .inlet, .filter, .step, .outlet, .tap, .router] as [VerbRole]).map({ theme.roles[$0].color }) {
+            let label = theme.onCityGround(text: color)
+            #expect((label.luminance + 0.05) / (plate.luminance + 0.05) > theme.city.labelContrast - 0.05)
+        }
+        #expect(theme.onCityGround(text: theme.colors.title) == theme.colors.title, "what's bright enough is left alone")
+    }
+
+    /// Whichever way it's turned, a label is under the pointer where it's drawn: below its tile, reading left to right.
+    @Test(arguments: [0, 0.2, 1.6, 3.1, -1.2])
+    func tiltedThePointerFindsALabelWhereItsSeen(heading: Double) async throws {
+        let fixture = try await Fixture([("sim", [queueing("busy", queue: 0)])], size: size)
+        defer { fixture.stop() }
+        let canvas = fixture.canvas, busy = MeepAddress(host: "sim", pipeline: "busy")
+        canvas.show(busy, animated: false)
+        canvas.camera.pitch = 0.9
+        canvas.camera.heading = heading
+        canvas.fit()
+        let snapshot = fixture.run(1.5), sight = Sight(snapshot.camera, in: size)
+        for tile in snapshot.tiles {
+            let label = try #require(snapshot.texts.first { $0.tile == tile.id && $0.font == snapshot.theme.labels.titleFont })
+            let width = TextShaper.shared.width(of: label.string, font: label.font)
+            let seen = sight.area(ofLabel: CGRect(x: label.origin.x, y: label.origin.y - label.font.size * 0.7, width: width, height: label.font.size * 0.7), of: label.anchor)
+            #expect(canvas.hit(at: CGPoint(x: seen.midX, y: seen.midY)) == .inside(busy, .tile(tile.id)), "\(label.string)")
+            let middle = snapshot.camera.viewPoint(CGPoint(x: tile.frame.midX, y: tile.frame.midY), in: size)
+            #expect(seen.minY > middle.y, "below it")
+            #expect(seen.minX < middle.x && seen.minX > middle.x - tile.frame.width * sight.scale(at: label.anchor)!, "from its left")
+        }
+    }
+
+    /// A pipeline's name stands on its plate when it's tilted, clear of the plate's far edge and of its tiles.
+    @Test(arguments: [(0.6, 0), (0.9, 0), (0.9, 1.57), (0.9, 3.14)])
+    func aPipelinesNameStandsClearOfItsPlatesEdge(pitch: Double, heading: Double) async throws {
+        let fixture = try await Fixture([("sim", [queueing("busy", queue: 0)])], size: size)
+        defer { fixture.stop() }
+        let canvas = fixture.canvas, busy = MeepAddress(host: "sim", pipeline: "busy")
+        canvas.show(busy, animated: false)
+        canvas.camera.pitch = pitch
+        canvas.camera.heading = heading
+        canvas.fit()
+        let snapshot = fixture.run(1.5), camera = snapshot.camera
+        let name = try #require(snapshot.texts.first { $0.string == "busy" }), frame = try #require(canvas.frame(of: busy))
+        let far = [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY)]
+            .map { camera.viewPoint($0, in: size).y }.min()!
+        let seen = Sight(camera, in: size).area(ofLabel: CGRect(x: name.origin.x, y: name.origin.y - name.font.size * 0.7, width: 40, height: name.font.size * 0.7), of: name.anchor)
+        #expect(seen.minY > far, "\(seen) with the edge at \(far)")
+        #expect(frame.contains(name.anchor))
+        #expect(!snapshot.tiles.contains { $0.frame.contains(name.anchor) })
+    }
+
     @Test func whatATileHoldsBackIsOnItsRoofAndWhatItDropsFallsFromIt() async throws {
         let spec = PipelineSpec(name: "busy", modules: [
             .init("Interval", .source, name: "Ticks", rate: 500),

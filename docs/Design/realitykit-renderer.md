@@ -181,6 +181,17 @@ In `Stage`, with nothing RealityKit-specific:
 - **Each glyph comes from its `CTRun`'s own font,** since Core Text substitutes fallback fonts for characters such as ▸ and →, and their glyph numbers belong to the fallback.
 - **Labels lie flat on the ground when the view is close to flat, and turn to face the camera as it tilts,** so they stay readable. The hover cards are SwiftUI and stay as they are.
 
+**Done 26 December 2026,** in `RealityStage`, with something you asked for after seeing step 4: a new storey's line glows. What came out differently, and what later steps should know:
+
+- **The glyphs are laid out once for both renderers,** by `GlyphAtlas.glyphs(of:)` in `MetalStage`. `AtlasCopy` copies the atlas to the `LowLevelTexture` on the GPU, and only when a glyph has been drawn for the first time. `pixelsPerTexel` stays in the glyph data for the Flat view, whose pictures of text are the same as before to the bit, at three zooms.
+- **Everything the stage says about a label has an anchor,** the point on the ground it's a label of (`StageText.anchor`, `StageRegion.anchor`). The kernel turns it about that point to face the camera, by exactly as much as the view tilts, so on a map it lies flat with no switch between the two. `Sight.area(ofLabel:of:)` says where it's seen, which is where the pointer now finds a tile's label.
+- **Labels keep their side of what they label when the view turns.** A tile's is below it in the view, a pipeline's and a host's at the far left corner (`ViewedRect`), and those outside the boundary away from the middle. Step 6's turning needs nothing more.
+- **A pipeline's header stands on its plate,** further in the more the view tilts, so the plate's far and left edges don't run through it, but never among its tiles.
+- **Meters and the plates behind headers** turn with their text, in a mesh of their own over the wires. Endpoints' markers are in it too, lying on the ground.
+- **Colours:** a label is lightened until its contrast with a plate is at least 4.5 to 1 (`CityLook.labelContrast`), which changes the dimmer grey and leaves titles alone.
+- **A tile hides the labels behind it,** as it hides wires and messages, so a tall one can cover the label of the tile behind. Hovering over a tile still says all of it.
+- **A storey's glow:** when a tile rises past a line, that line shines and lights the wall either side of it, fading over 1.6 seconds (`CityLook.storeyGlowSeconds`). Nothing glows for the height a tile is first seen at, or for a queue wavering about a line.
+
 ### 6. The surface and switching between views
 
 - **A second canvas surface:** the Mac target supplies one through `CanvasSurfaceProvider`: an `NSView` holding an `NSHostingView` of a `RealityView` (with `content.camera = .virtual` and a `PerspectiveCamera`) showing the `RealityStage` root, and a transparent `NSView` above it that takes every pointer event, as step 0 showed it does. No `ARView`. The pointer handling in `CanvasMTKView` moves into a class both surfaces share, so tiles still move with a plain drag, now along the ground, and drops land on wires and tiles as before.

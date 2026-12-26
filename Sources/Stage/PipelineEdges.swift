@@ -50,7 +50,10 @@ struct PlacedCrossing {
     let labelWidth: CGFloat
     let isInward: Bool
     private let arrow: [CGPoint]
-    private let labelStart: CGPoint
+    /// The arrow's end away from the tile, which its label's beside.
+    private let far: CGPoint
+    private let gap: CGFloat
+    private let drop: CGFloat
 
     /// Its node's id in the layout, when its label has a place of its own there; unlike any module's key.
     static func node(for key: String) -> String { "\(key).edge" }
@@ -76,7 +79,8 @@ struct PlacedCrossing {
         let tip = path.last!
         let head = look.arrowHead
         arrow = path + [CGPoint(x: tip.x - head, y: tip.y - head), tip, CGPoint(x: tip.x - head, y: tip.y + head)]
-        labelStart = CGPoint(x: isInward ? far.x - look.labelGap - width : far.x + look.labelGap, y: far.y + look.labelDrop)
+        self.far = far
+        (gap, drop) = (look.labelGap, look.labelDrop)
     }
 
     /// Where it meets a tile: just off the middle of its left side, coming in, or its right, going out.
@@ -89,7 +93,13 @@ struct PlacedCrossing {
         StageWire(id: id, kind: .main, points: arrow.map { CGPoint(x: $0.x + edge.x, y: $0.y + edge.y) }, color: color)
     }
 
-    func labelOrigin(from edge: CGPoint) -> CGPoint { CGPoint(x: labelStart.x + edge.x, y: labelStart.y + edge.y) }
+    /// The point its label is of, and where the label starts: past the arrow's end, on the side that's away from it in a view
+    /// that's turned by `heading`.
+    func labelPlace(from edge: CGPoint, heading: CGFloat) -> (anchor: CGPoint, origin: CGPoint) {
+        let anchor = CGPoint(x: far.x + edge.x, y: far.y + edge.y)
+        let isOnLeft = isInward == (cos(heading) >= 0)
+        return (anchor, CGPoint(x: isOnLeft ? anchor.x - gap - labelWidth : anchor.x + gap, y: anchor.y + drop))
+    }
 }
 
 extension EdgeLook {

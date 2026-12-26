@@ -6,9 +6,16 @@ import MetalStage
 /// If those ever change, making the material fails; `RealityStageTests` draws one and checks its colours.
 let surfacePrelude = #"""
 namespace realitykit {
+namespace texture {
+struct texture_data_t;
+namespace api {
+[[visible]] texture2d<half> custom(thread texture_data_t &data);
+}
+}
 namespace surface {
 struct surface_data_t;
 namespace api {
+[[visible]] thread texture::texture_data_t &textures(thread surface_data_t &data);
 [[visible]] float4 custom_parameter(thread surface_data_t &data);
 [[visible]] float2 uv0(thread surface_data_t &data);
 [[visible]] float2 uv1(thread surface_data_t &data);
@@ -35,14 +42,16 @@ namespace rk = realitykit::surface::api;
 /// What the kernels write and the surfaces read. Every mesh of the stage has these vertices; what the channels hold is up to
 /// its kernel and its surface.
 ///
-/// - Tiles: `local` is a point of the face from its middle, or how far round the side and up it a point is; `extent` half the
-///   face's size, or the side's length and height; `a` the shape, flags, the outline's width, and how strong the bevel
-///   is or -1 on a side; `b` the corner radius, the bevel's inset and the dashes' length and share, or on a side how strong the
-///   line round the foot is, how high the first line between storeys is, how tall a storey is, and how strong those lines are.
+/// - A tile's face: `local` is a point of it from its middle; `extent` half its size; `a` the shape, flags, the outline's width
+///   and how strong the bevel is; `b` the corner radius, the bevel's inset and the dashes' length and share.
+/// - A tile's side: `local` is how far round it and up it a point is; `extent` the outline's width, less than 0 to tell it's a
+///   side, and the height; `a` how brightly the lines between storeys glow; `b` how strong the line round the foot is, how
+///   high the first line between storeys is, how tall a storey is, and how strong those lines are.
 /// - Plates: `a` the shape, flags, the outline's width in pixels and the glow; `b` the corner radius and the glow's reach.
 /// - Wires: `local` along and across; `extent` the length and half the width; `b` the dashes' length and share, and how far
 ///   into a dash the segment starts.
 /// - Particles: `local` along and across; `extent` its radius; `a` its style.
+/// - Glyphs: `local` the place in the atlas; `extent` the spread of its distances.
 let stageVertexSource = #"""
 struct StageVertex {
     packed_float3 position;
@@ -58,7 +67,7 @@ struct StageVertex {
 
 /// The surfaces. Colours come in as the theme has them, in sRGB, and are mixed so, as the Metal stage does; RealityKit
 /// takes them linear.
-let surfaceShaderSource = "#include <metal_stdlib>\nusing namespace metal;\n" + surfacePrelude + shapeShaderSource + particleShaderSource + #"""
+let surfaceShaderSource = "#include <metal_stdlib>\nusing namespace metal;\n" + surfacePrelude + shapeShaderSource + particleShaderSource + glyphShaderSource + #"""
 
 float3 linear(float3 c) {
     return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
@@ -111,6 +120,7 @@ struct TileSurface {
     float bevel;
     bool isSide;
     float foot, firstStorey, storey, storeyLine;
+    float4 glow;            // of the lines between storeys, each at its number % 4
     float radius, inset, dashLength, dashShare;
 };
 
@@ -119,7 +129,9 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     TileSurface t;
     t.local = rk::uv0(params.data); t.extent = rk::uv1(params.data);
     t.color = rk::uv2(params.data); t.line = rk::uv3(params.data);
-    t.shape = int(a.x + 0.5); t.flags = int(a.y + 0.5); t.width = a.z; t.bevel = a.w; t.isSide = a.w < -0.5;
+    t.shape = int(a.x + 0.5); t.flags = int(a.y + 0.5); t.width = a.z; t.bevel = a.w;
+    t.isSide = t.extent.x < 0;
+    if (t.isSide) { t.width = -t.extent.x; t.glow = a; }
     t.foot = b.x; t.firstStorey = b.y; t.storey = b.z; t.storeyLine = b.w;
     t.radius = b.x; t.inset = b.y; t.dashLength = b.z; t.dashShare = b.w;
     return t;
@@ -137,8 +149,15 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
         // A line between storeys, fading out once they're too close together to tell apart.
         float storey = round((t.local.y - t.firstStorey) / max(t.storey, 1e-3));
         if (t.storey > 0 && storey >= 0) {
-            float between = stroke(t.local.y - t.firstStorey - storey * t.storey, width, px);
-            line = max(line, between * t.storeyLine * smoothstep(3.0, 8.0, t.storey / px));
+            float glow = storey > 0 ? t.glow[int(storey) % 4] : 0.0;
+            glow *= glow;
+            float d = t.local.y - t.firstStorey - storey * t.storey;
+            float between = stroke(d, width * (1 + glow), px);
+            line = max(line, between * mix(t.storeyLine * smoothstep(3.0, 8.0, t.storey / px), 1.0, glow));
+            // Just reached, it shines, and lights the wall either side of it, fading out halfway to the next line.
+            float lit = max(1 - abs(d) / (0.5 * t.storey), 0.0);
+            line = max(line, 0.7 * glow * lit * lit * lit);
+            color = mix(color, float3(1), 0.6 * glow * between);
         }
     } else {
         float d = sdShape(t.local, t.shape, t.extent, t.radius, t.radius);
@@ -177,7 +196,7 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     float2 local = rk::uv0(params.data), extent = rk::uv1(params.data);
     float4 plate = rk::uv2(params.data), edge = rk::uv3(params.data);
     float4 a = rk::uv4(params.data), b = rk::uv5(params.data);
-    int shape = int(a.x + 0.5), flags = int(a.y + 0.5);     // 1 dashed, 2 only a glow
+    int shape = int(a.x + 0.5), flags = int(a.y + 0.5);     // 1 dashed, 2 only a glow, 4 facing the view
     float d = sdShape(local, shape, extent, b.x, b.x);
     float px = max(fwidth(d), 1e-5);
     float inside = fill(d, px);
@@ -217,13 +236,24 @@ TileSurface tileSurface(realitykit::surface_parameters params) {
     glowing(float4(color.rgb, asMixedInSRGB(color.rgb, color.a * alpha, rk::custom_parameter(params.data).yzw)), params);
 }
 
+[[visible]] void glyph_surface(realitykit::surface_parameters params) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 uv = rk::uv0(params.data);
+    float4 color = rk::uv2(params.data);
+    texture2d<half> atlas = realitykit::texture::api::custom(rk::textures(params.data));
+    // Text faces the view, so a pixel's as many texels one way as the other.
+    float texels = max(length(float2(dfdx(uv.x), dfdy(uv.x))) * atlas.get_width(), 1e-5);
+    float alpha = color.a * glyphCoverage(float(atlas.sample(smooth, uv).r), rk::uv1(params.data).x, 1 / texels);
+    glowing(float4(color.rgb, asMixedInSRGB(color.rgb, alpha, rk::custom_parameter(params.data).yzw)), params);
+}
+
 [[visible]] void ground_surface(realitykit::surface_parameters params) {
     matt(rk::custom_parameter(params.data).yzw, float4(0), 1, params);
 }
 """#
 
 /// The kernels that write the meshes: each takes a list of records the stage made, and writes every record's vertices.
-let kernelSource = "#include <metal_stdlib>\nusing namespace metal;\n" + stageVertexSource + particleShaderSource + #"""
+let kernelSource = "#include <metal_stdlib>\nusing namespace metal;\n" + stageVertexSource + particleShaderSource + glyphShaderSource + #"""
 
 /// How the view sees the ground at its middle, for what keeps its size on screen, and where from, for what faces it.
 struct Placement {
@@ -247,6 +277,7 @@ struct TileRecord {
     int shape, flags;
     float firstStorey, storey, storeyLine;
     float padding[3];
+    float4 storeyGlow;
 };
 
 struct PrismVertex {
@@ -257,7 +288,7 @@ struct PrismVertex {
 
 kernel void place_tiles(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                         const device TileRecord *tiles [[buffer(2)]], const device PrismVertex *prism [[buffer(3)]],
-                        constant float &around [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+                        uint id [[thread_position_in_grid]]) {
     TileRecord t = tiles[id / p.verticesPerRecord];
     PrismVertex v = prism[id % p.verticesPerRecord];
     bool side = v.side > 0.5;
@@ -266,10 +297,10 @@ kernel void place_tiles(device StageVertex *out [[buffer(0)]], constant Placemen
     o.position = float3(t.center.x + v.local.x, t.height > 0 ? height : above(3, p), t.center.y + v.local.y);
     o.normal = side ? float3(v.normal.x, 0, v.normal.y) : float3(0, 1, 0);
     o.local = side ? float2(v.run, height) : v.local;
-    o.extent = side ? float2(around, t.height) : t.extent;
+    o.extent = side ? float2(-t.width, t.height) : t.extent;
     o.first = pack_float_to_unorm4x8(side ? t.side : t.face);
     o.second = pack_float_to_unorm4x8(t.line);
-    o.a = half4(half(t.shape), half(t.flags), half(t.width), side ? half(-1) : half(t.bevel));
+    o.a = side ? half4(t.storeyGlow) : half4(half(t.shape), half(t.flags), half(t.width), half(t.bevel));
     o.b = side ? half4(half(t.foot), half(t.firstStorey), half(t.storey), half(t.storeyLine)) : half4(half(t.radius), half(t.inset), half(t.dashLength), half(t.dashShare));
     out[id] = o;
 }
@@ -279,20 +310,30 @@ struct PlateRecord {
     float2 center, extent;
     float radius, width, glow, reach;       // the reach in points, or in world units if it's only a glow
     int shape, flags;
-    float2 padding;
+    float2 anchor;                          // what it turns about, if it faces the view
 };
+
+/// How large something is seen at a place, against the same at the middle of the view.
+float nearness(float3 place, constant Placement &p) { return p.eye.w / max(dot(p.eye.xyz - place, p.back.xyz), 0.01 * p.eye.w); }
+
+/// Where a point of a label goes when the label turns about its anchor to face the view.
+float3 turned(float2 place, float2 anchor, constant Placement &p) {
+    float2 off = place - anchor;
+    return float3(anchor.x, 0, anchor.y) + p.right.xyz * off.x - p.up.xyz * off.y;
+}
 
 float2 corner(uint id) { return float2(float(id & 1), float((id >> 1) & 1)); }
 
 kernel void place_plates(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
                          const device PlateRecord *plates [[buffer(2)]], uint id [[thread_position_in_grid]]) {
     PlateRecord r = plates[id / 4];
-    bool glow = (r.flags & 2) != 0;
-    float reach = glow ? r.reach : r.reach * p.unitsPerPoint;
-    float margin = reach * (glow ? 4.0 : 2.5) + (r.width + 2) * p.unitsPerPoint;
+    bool glow = (r.flags & 2) != 0, faces = (r.flags & 4) != 0;
+    float point = p.unitsPerPoint / (faces ? nearness(float3(r.anchor.x, 0, r.anchor.y), p) : 1.0);
+    float reach = glow ? r.reach : r.reach * point;
+    float margin = reach * (glow ? 4.0 : 2.5) + (r.width + 2) * point;
     float2 local = (corner(id) * 2 - 1) * (r.extent + margin);
     StageVertex o;
-    o.position = float3(r.center.x + local.x, above(1, p), r.center.y + local.y);
+    o.position = faces ? turned(r.center + local, r.anchor, p) : float3(r.center.x + local.x, above(1, p), r.center.y + local.y);
     o.normal = float3(0, 1, 0);
     o.local = local;
     o.extent = r.extent;
@@ -344,7 +385,7 @@ kernel void place_wires(device StageVertex *out [[buffer(0)]], constant Placemen
 StageVertex facing(Particle particle, uint id, constant Placement &p) {
     float3 middle = float3(particle.position.x, particle.height + above(3, p), particle.position.y);
     // As small as a pixel lets it be, where it is.
-    float px = p.unitsPerPixel * max(dot(p.eye.xyz - middle, p.back.xyz) / p.eye.w, 0.01);
+    float px = p.unitsPerPixel / nearness(middle, p);
     float radius = max(particle.size, 0.9 * px);
     float3 ahead = normalize(float3(particle.direction.x, particle.slope, particle.direction.y) + float3(1e-6, 0, 0));
     float2 seen = float2(dot(ahead, p.right.xyz), dot(ahead, p.up.xyz));
@@ -374,5 +415,21 @@ kernel void place_particles(device StageVertex *out [[buffer(0)]], constant Plac
 kernel void place_streams(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]], constant Stream *streams [[buffer(2)]],
                           constant float4 *points [[buffer(3)]], uint id [[thread_position_in_grid]]) {
     out[id] = facing(streamed(int(id / 4), streams, int(p.count), points), id, p);
+}
+
+kernel void place_glyphs(device StageVertex *out [[buffer(0)]], constant Placement &p [[buffer(1)]],
+                         const device Glyph *glyphs [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    Glyph g = glyphs[id / 4];
+    float2 c = corner(id);
+    StageVertex o;
+    o.position = turned(g.origin + g.size * c, g.anchor, p);
+    o.normal = p.back.xyz;
+    o.local = mix(g.uvMin, g.uvMax, c);
+    o.extent = float2(g.spread, 0);
+    o.first = pack_float_to_unorm4x8(g.color);
+    o.second = 0;
+    o.a = half4(0);
+    o.b = half4(0);
+    out[id] = o;
 }
 """#

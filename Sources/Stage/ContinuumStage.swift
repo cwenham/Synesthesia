@@ -386,40 +386,42 @@ public final class ContinuumStage {
     /// cover its pipelines.
     private func addHostHeader(_ host: MeepHost, frame: CGRect, opacity: Float, sight: Sight, into snapshot: inout StageSnapshot) {
         let look = theme.continuum
-        guard let scale = sight.scale(at: frame.origin) else { return }
-        let left = frame.minX + 6 / scale
-        let width = frame.width - 12 / scale
+        let viewed = ViewedRect(frame, heading: camera.heading), corner = viewed.corner
+        guard let scale = sight.scale(at: corner) else { return }
+        let left = corner.x + 6 / scale
+        let width = viewed.width - 12 / scale
         let titleFont = look.hostTitleFont.drawn(at: scale)
         let detailFont = look.detailFont.drawn(at: scale)
-        let meterTop = frame.minY - 14 / scale
+        let meterTop = corner.y - 14 / scale
         guard let title = fitted("\(host.title)  ·  \(host.kind.summary)", look.hostTitleFont, width: width * scale) else { return }
         let color = (host.isReachable ? theme.colors.title : theme.colors.detail).with(alpha: opacity)
-        snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: meterTop - 25 / scale), font: titleFont, color: color))
+        snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: meterTop - 25 / scale), of: corner, font: titleFont, color: color))
         if let line = fitted(HostSummary(host, in: group(of: host)).line, look.detailFont, width: width * scale) {
-            snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: meterTop - 8 / scale), font: detailFont,
+            snapshot.texts.append(StageText(line, at: CGPoint(x: left, y: meterTop - 8 / scale), of: corner, font: detailFont,
                                             color: theme.colors.detail.with(alpha: opacity)))
         }
         // Meters: the cores its pipelines keep busy, and its connection against its budget.
         let meterWidth = min(width / 2 - 8 / scale, 220 / scale)
         if let headroom = host.headroom {
-            addMeter(id: "cpu:\(host.name)", in: CGRect(x: left, y: meterTop, width: meterWidth, height: 5 / scale), share: 1 - headroom.spare,
+            addMeter(id: "cpu:\(host.name)", in: CGRect(x: left, y: meterTop, width: meterWidth, height: 5 / scale), of: corner, share: 1 - headroom.spare,
                      color: look.heat(1 - headroom.spare), opacity: opacity, into: &snapshot)
         }
         if let budget = host.budget, host.traffic.subscribed {
-            addMeter(id: "budget:\(host.name)", in: CGRect(x: left + meterWidth + 14 / scale, y: meterTop, width: meterWidth, height: 5 / scale),
+            addMeter(id: "budget:\(host.name)", in: CGRect(x: left + meterWidth + 14 / scale, y: meterTop, width: meterWidth, height: 5 / scale), of: corner,
                      share: host.traffic.bandwidth / budget, color: theme.roles.inlet.color, opacity: opacity, into: &snapshot)
         }
     }
 
-    private func addMeter(id: String, in track: CGRect, share: Double, color: StageColor, opacity: Float, into snapshot: inout StageSnapshot) {
+    /// A meter that's part of a label of `anchor`, and turns to face the camera with it.
+    private func addMeter(id: String, in track: CGRect, of anchor: CGPoint, share: Double, color: StageColor, opacity: Float, into snapshot: inout StageSnapshot) {
         let look = theme.continuum
         let height = track.height
         snapshot.regions.append(StageRegion(id: id + ".track", frame: track, cornerRadius: height / 2, fill: look.meterTrack.with(alpha: opacity),
-                                            stroke: .zero, strokeWidth: 0))
+                                            stroke: .zero, strokeWidth: 0, anchor: anchor))
         let filled = CGFloat(min(max(share, 0), 1)) * track.width
         guard filled > 0 else { return }
         snapshot.regions.append(StageRegion(id: id, frame: CGRect(x: track.minX, y: track.minY, width: max(filled, height), height: height),
-                                            cornerRadius: height / 2, fill: color.with(alpha: opacity), stroke: .zero, strokeWidth: 0))
+                                            cornerRadius: height / 2, fill: color.with(alpha: opacity), stroke: .zero, strokeWidth: 0, anchor: anchor))
     }
 
     /// A host as a node of the mesh: a disc whose colour is how busy its cores are, with its name and rate below,
@@ -443,9 +445,9 @@ public final class ContinuumStage {
         let line = HostSummary(host, in: group(of: host)).short
         let lineWidth = TextShaper.shared.width(of: line, font: look.detailFont) / scale
         let texts = [
-            StageText(host.title, at: CGPoint(x: center.x - titleWidth / 2, y: center.y + radius + 22 / scale),
+            StageText(host.title, at: CGPoint(x: center.x - titleWidth / 2, y: center.y + radius + 22 / scale), of: center,
                       font: look.hostTitleFont.drawn(at: scale), color: theme.colors.title.with(alpha: opacity), tile: "node:\(host.name)"),
-            StageText(line, at: CGPoint(x: center.x - lineWidth / 2, y: center.y + radius + 39 / scale),
+            StageText(line, at: CGPoint(x: center.x - lineWidth / 2, y: center.y + radius + 39 / scale), of: center,
                       font: look.detailFont.drawn(at: scale), color: theme.colors.detail.with(alpha: opacity), tile: "node:\(host.name)"),
         ]
         let widest = max(titleWidth, lineWidth)
@@ -474,28 +476,37 @@ public final class ContinuumStage {
         // The header keeps its size on screen when zoomed out, and grows with the tiles when zoomed in, so it stays in
         // the room left for it then. Zoomed out, its two lines become one, so it doesn't cover the pipeline's first row;
         // further out still it does, so it has a plate behind it.
-        let width = frame.width - look.districtPadding
-        if let scale = sight.scale(at: frame.origin), width * scale > 30 {
+        let viewed = ViewedRect(frame, heading: camera.heading), corner = viewed.corner
+        let width = viewed.width - look.districtPadding
+        if let scale = sight.scale(at: corner), width * scale > 30 {
             let textScale = min(scale, 0.9)
-            let left = frame.minX + look.districtPadding * 0.5
-            let top = frame.minY + 10 / textScale
+            let inset = look.districtPadding * 0.5
+            let top = 10 / textScale
             let titleFont = StageFont(size: look.titleFont.size / textScale, weight: look.titleFont.weight)
             let detailFont = StageFont(size: look.detailFont.size / textScale, weight: look.detailFont.weight, monospacedDigits: true)
             let title = TextShaper.shared.truncated(pipeline.name, font: look.titleFont, width: width * textScale)
-            let hasRoom = top + (look.titleFont.size + 21) / textScale <= frame.minY + look.districtTop
+            let hasRoom = top + (look.titleFont.size + 21) / textScale <= look.districtTop
             let beside = hasRoom ? 0 : TextShaper.shared.width(of: title, font: look.titleFont) + 10
             let lineWidth = width * textScale - beside
             let line = lineWidth < 40 ? "" : TextShaper.shared.truncated(PipelineSummaryLine(pipeline, current: current, standing: standing(of: pipeline)).line, font: look.detailFont, width: lineWidth)
             let bottom = top + (look.titleFont.size + (hasRoom ? 21 : 7)) / textScale
-            if bottom > frame.minY + look.districtHeader {
+            // Seen at a tilt, it stands on the plate at its foot: far enough in that the plate's far edge isn't seen through it,
+            // but never among the pipeline's tiles; and far enough across that the plate's left edge, leaning in as it goes back,
+            // isn't either. What's right of its foot and below it on the page is so in the view.
+            let nearer = max(bottom, min(bottom / max(cos(camera.pitch), 0.01), look.districtTop))
+            let lean = camera.isFlat ? 0 : (camera.viewPoint(corner, in: viewSize).x - camera.viewPoint(viewed.point(across: 0, nearer: nearer), in: viewSize).x) / scale
+            let shift = min(max(lean, 0), nearer)
+            let foot = viewed.point(across: inset + shift, nearer: nearer)
+            func place(_ across: CGFloat, _ down: CGFloat) -> CGPoint { CGPoint(x: foot.x + across, y: foot.y + down - bottom) }
+            if bottom > look.districtHeader {
                 snapshot.labelPlates.append(StageRegion(
-                    id: "header:\(pipeline.id)", frame: CGRect(x: frame.minX + 1 / scale, y: frame.minY + 1 / scale, width: frame.width - 2 / scale, height: bottom - frame.minY),
-                    cornerRadius: look.districtCorner, fill: look.districtFill.with(alpha: 0.8 * opacity), stroke: .zero, strokeWidth: 0
+                    id: "header:\(pipeline.id)", frame: CGRect(origin: place(1 / scale - inset, 1 / scale), size: CGSize(width: viewed.width - shift - 2 / scale, height: bottom)),
+                    cornerRadius: look.districtCorner, fill: look.districtFill.with(alpha: 0.8 * opacity), stroke: .zero, strokeWidth: 0, anchor: foot
                 ))
             }
-            snapshot.texts.append(StageText(title, at: CGPoint(x: left, y: top + look.titleFont.size / textScale), font: titleFont,
+            snapshot.texts.append(StageText(title, at: place(0, top + look.titleFont.size / textScale), of: foot, font: titleFont,
                                             color: (current ? theme.colors.title : theme.colors.detail).with(alpha: opacity)))
-            snapshot.texts.append(StageText(line, at: CGPoint(x: left + beside / textScale, y: top + (look.titleFont.size + (hasRoom ? 15 : 0)) / textScale),
+            snapshot.texts.append(StageText(line, at: place(beside / textScale, top + (look.titleFont.size + (hasRoom ? 15 : 0)) / textScale), of: foot,
                                             font: detailFont, color: theme.colors.detail.with(alpha: opacity)))
         }
 

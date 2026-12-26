@@ -278,6 +278,7 @@ public final class PipelineStage {
         var flashed: Double = -10
         /// How tall it stands, as its queue grows and shrinks.
         var height = EasedLength()
+        var storeys = Storeys()
     }
 
     public init(pipeline: MeepPipeline, host: MeepHost?) {
@@ -410,6 +411,7 @@ public final class PipelineStage {
             // Seen at a tilt, what a tile holds back is on its roof, what it drops falls from there, and what expires goes up
             // like smoke.
             let height = flows.height.value(at: time)
+            flows.storeys.follow(height, look: theme.city, at: time)
             let roof = height + theme.particles.messageSize
 
             let center = CGPoint(x: face.midX, y: face.midY)
@@ -439,14 +441,16 @@ public final class PipelineStage {
 
             let color = module.isRemoved ? theme.colors.error : module.isProposed ? theme.colors.proposed : module.isBeingEdited ? theme.colors.editing
                 : current ? tile.color : theme.colors.dimmed.mixed(with: tile.color, by: 0.25)
-            snapshot.tiles.append(StageTile(
+            var drawn = StageTile(
                 id: key, shape: tile.shape, frame: face, color: color, flash: current ? flash : 0,
                 isHovered: hovered == .tile(key) || pointedFromText == key || dropTarget == .tile(key) || litPath.contains(key),
                 isSelected: selection.contains(key),
                 isDimmed: (!current || module.isNew) && !module.isProposed && !module.isRemoved, isGhost: ghost,
                 isGated: module.graph?.isGated ?? false, isDenying: current && module.rate(.denied) > 0,
                 isCopy: module.graph?.copyOf != nil, height: height
-            ))
+            )
+            drawn.storeyGlow = flows.storeys.glow(at: time, look: theme.city)
+            snapshot.tiles.append(drawn)
             drawEdge(of: module, tile: tile, face: face, isLit: current && !module.isNew, into: &snapshot)
             addLabel(for: module, tile: tile, face: face, current: current, into: &snapshot)
         }
@@ -716,7 +720,8 @@ public final class PipelineStage {
             let edge = crossing.edge(of: face, shape: tile.shape)
             snapshot.arrows.append(crossing.arrow(id: "\(module.key).\(crossing.isInward ? "in" : "out")", from: edge, color: tint))
             if isReadable {
-                snapshot.texts.append(StageText(crossing.label, at: crossing.labelOrigin(from: edge), font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
+                let place = crossing.labelPlace(from: edge, heading: camera.heading)
+                snapshot.texts.append(StageText(crossing.label, at: place.origin, of: place.anchor, font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
             }
         }
         if isReadable, module.graph?.trust != nil, reading.feeding.contains(module.key) {
@@ -820,15 +825,15 @@ public final class PipelineStage {
 
     private func addLabel(for module: StageModule, tile: PlacedTile, face: CGRect, current: Bool, into snapshot: inout StageSnapshot) {
         // Text too small to read isn't drawn.
-        let x = face.minX
-        var y = face.maxY + theme.tiles.depth + theme.labels.gap
-        let scale = scale(at: CGPoint(x: x, y: y))
+        let anchor = face.labelAnchor(heading: camera.heading), x = anchor.x
+        var y = anchor.y + theme.tiles.depth + theme.labels.gap
+        let scale = scale(at: anchor)
         if scale * theme.labels.titleFont.size >= theme.labels.smallestTitle {
-            snapshot.texts.append(StageText(tile.title, at: CGPoint(x: x, y: y), font: theme.labels.titleFont, color: current ? theme.colors.title : theme.colors.detail, tile: module.key))
+            snapshot.texts.append(StageText(tile.title, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.titleFont, color: current ? theme.colors.title : theme.colors.detail, tile: module.key))
         }
         y += theme.labels.detailLineHeight
         guard scale * theme.labels.detailFont.size >= theme.labels.smallestDetail else { return }
-        snapshot.texts.append(StageText(tile.detail, at: CGPoint(x: x, y: y), font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
+        snapshot.texts.append(StageText(tile.detail, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.detailFont, color: theme.colors.detail, tile: module.key))
         y += theme.labels.noteLineHeight
         let note: (String, StageColor)? = module.isRemoved ? ("to be removed", theme.colors.error)
             : module.isProposed ? ("proposed", theme.colors.proposed)
@@ -837,7 +842,7 @@ public final class PipelineStage {
             : module.isNew ? ("not running yet", theme.colors.detail)
             : nil
         if let (text, color) = note {
-            snapshot.texts.append(StageText(text, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: color, tile: module.key))
+            snapshot.texts.append(StageText(text, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.rateFont, color: color, tile: module.key))
             return
         }
         guard current else { return }
@@ -847,7 +852,7 @@ public final class PipelineStage {
         // Refusals at its gate say so where they happen; the hover card says why.
         let denied = module.rate(.denied)
         if denied > 0 { rate += ", \(StageFormat.rate(denied)) denied" }
-        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), font: theme.labels.rateFont, color: denied > 0 ? theme.colors.error : tile.color, tile: module.key))
+        snapshot.texts.append(StageText(rate, at: CGPoint(x: x, y: y), of: anchor, font: theme.labels.rateFont, color: denied > 0 ? theme.colors.error : tile.color, tile: module.key))
     }
 
     // MARK: Pointer and gestures
@@ -885,21 +890,24 @@ public final class PipelineStage {
         }
         guard let world = ray.point(), let onGround = ray.reach(upTo: 0)?.lowerBound else { return nearest }
         if let nearest, nearest.distance < onGround { return nearest }
-        return (label(at: world) ?? wire(at: world)).map { Meeting(hit: $0, distance: onGround) } ?? nearest
+        return (label(along: ray) ?? wire(at: world)).map { Meeting(hit: $0, distance: onGround) } ?? nearest
     }
 
-    /// The tile whose label is at a point on the ground.
-    private func label(at world: CGPoint) -> StageHit? {
+    /// The tile whose label a line of sight goes through, turned to face the camera as it's drawn.
+    private func label(along ray: StageRay) -> StageHit? {
+        let point = camera.viewPoint(along: ray, in: viewSize), sight = Sight(camera, in: viewSize)
         for key in order.reversed() {
             guard let tile = tiles[key] else { continue }
             let face = CGRect(origin: tile.frame.origin, size: tile.size)
-            let label = CGRect(x: tile.frame.minX, y: face.maxY + theme.tiles.depth, width: tile.labelWidth, height: theme.labels.height)
-            if label.contains(world) { return .tile(key) }
+            let anchor = face.labelAnchor(heading: camera.heading)
+            let label = CGRect(x: anchor.x, y: anchor.y + theme.tiles.depth, width: tile.labelWidth, height: theme.labels.height)
+            if sight.area(ofLabel: label, of: anchor).contains(point) { return .tile(key) }
             // The types at the pipeline's edge are the tile's too, so its card gives them in full.
             if let crossing = crossings[key] {
-                let origin = crossing.labelOrigin(from: crossing.edge(of: face, shape: tile.shape))
+                let place = crossing.labelPlace(from: crossing.edge(of: face, shape: tile.shape), heading: camera.heading)
                 let size = theme.labels.detailFont.size
-                if CGRect(x: origin.x, y: origin.y - size, width: crossing.labelWidth, height: size * 1.4).contains(world) { return .tile(key) }
+                let label = CGRect(x: place.origin.x, y: place.origin.y - size, width: crossing.labelWidth, height: size * 1.4)
+                if sight.area(ofLabel: label, of: place.anchor).contains(point) { return .tile(key) }
             }
         }
         return nil

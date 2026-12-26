@@ -22,7 +22,6 @@ public final class StageRenderer {
     private let glyphs: MTLRenderPipelineState
     private let regions: MTLRenderPipelineState
     private let atlas: GlyphAtlas
-    private let shaper = TextShaper.shared
 
     /// What the last frame drew, for tests and the frame counter.
     public private(set) var lastCounts = Counts()
@@ -202,26 +201,7 @@ public final class StageRenderer {
     }
 
     private func drawTexts(_ texts: [StageText], camera: Camera, pixelScale: CGFloat, encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) -> Int {
-        var data: [GlyphInstance] = []
-        for text in texts {
-            let shaped = shaper.shape(text.string, font: text.font)
-            let k = text.font.size / GlyphAtlas.em
-            let pixelsPerTexel = Float(k * camera.scale * pixelScale)
-            for glyph in shaped.glyphs {
-                guard let entry = atlas.entry(for: glyph.glyph, in: glyph.font) else { continue }
-                // The glyph's box, y up from its origin, turned to world units, y down.
-                let origin = CGPoint(
-                    x: text.origin.x + glyph.position.x + entry.origin.x * k,
-                    y: text.origin.y + glyph.position.y - (entry.origin.y + entry.size.height) * k
-                )
-                data.append(GlyphInstance(
-                    color: text.color, origin: point(origin),
-                    size: SIMD2(Float(entry.size.width * k), Float(entry.size.height * k)),
-                    uvMin: entry.uvMin, uvMax: entry.uvMax, pixelsPerTexel: pixelsPerTexel,
-                    spread: Float(GlyphAtlas.spread), padding0: 0, padding1: 0
-                ))
-            }
-        }
+        let data = atlas.glyphs(of: texts, pixelsPerUnit: camera.scale * pixelScale)
         guard let glyphBuffer = buffer(data) else { return 0 }
         encoder.setRenderPipelineState(glyphs)
         bind(encoder, uniforms: &uniforms, buffer: glyphBuffer)
@@ -456,16 +436,4 @@ struct SegmentInstance {
     var kind: Int32
     var along: Float
     var padding: Float
-}
-
-struct GlyphInstance {
-    var color: SIMD4<Float>
-    var origin: SIMD2<Float>
-    var size: SIMD2<Float>
-    var uvMin: SIMD2<Float>
-    var uvMax: SIMD2<Float>
-    var pixelsPerTexel: Float
-    var spread: Float
-    var padding0: Float
-    var padding1: Float
 }

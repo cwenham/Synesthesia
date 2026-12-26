@@ -472,12 +472,17 @@ public struct CityLook: Sendable, Equatable, Codable {
     public var fullQueue: Double
     /// How long a height takes to change, in seconds.
     public var heightSeconds: Double
+    /// How long the line round a new storey glows, in seconds.
+    public var storeyGlowSeconds: Double
     /// How high a flow between hosts rises, as a share of its length: one that carries little, and one as busy as they're
     /// drawn, so busy ones stand out and those that cross come apart.
     public var quietLift: CGFloat
     public var busyLift: CGFloat
     /// How far up a message that has expired goes from a tile's roof, like smoke, before it's gone.
     public var smokeRise: CGFloat
+    /// How much brighter than the plate behind it a label is, at least, as a ratio of contrast: 4.5 is what's asked of small
+    /// text for it to be easy to read.
+    public var labelContrast: Float
     public var tiles: Surface
     public var light: Light
     public var ground: Ground
@@ -531,7 +536,7 @@ public struct CityLook: Sendable, Equatable, Codable {
     }
 
     public static let standard = CityLook(
-        baseHeight: 10, tallest: 130, fullQueue: 100_000, heightSeconds: 1, quietLift: 0.08, busyLift: 0.24, smokeRise: 45,
+        baseHeight: 10, tallest: 130, fullQueue: 100_000, heightSeconds: 1, storeyGlowSeconds: 1.6, quietLift: 0.08, busyLift: 0.24, smokeRise: 45, labelContrast: 4.5,
         tiles: Surface(face: 0.2, side: 0.3, footOpacity: 0.25, storeyOpacity: 0.4),
         light: Light(color: StageColor(hex: 0xFFF4E2), bearing: -40 * .pi / 180, elevation: 52 * .pi / 180, strength: 0.65),
         ground: Ground(color: StageColor(hex: 0x2E333E), grid: StageColor(hex: 0x23262E), gridSpacing: 120, fadeFrom: 2.5, fadeTo: 7),
@@ -624,6 +629,11 @@ extension Theme {
     public func onCityGround(line color: StageColor) -> StageColor {
         let dull = [wires.color, wires.errorColor, colors.dimmed].contains { $0.with(alpha: 0) == color.with(alpha: 0) }
         return dull ? city.onGround(color, over: canvas.background) : color
+    }
+
+    /// A label's colour on the city's plates, whose lighter ground leaves less contrast: lightened as far as it takes.
+    public func onCityGround(text color: StageColor) -> StageColor {
+        color.lightened(toContrast: city.labelContrast, with: city.onGround(continuum.districtFill, over: canvas.background))
     }
 
     /// What decides where tiles go: when it changes, the pipeline is laid out again.

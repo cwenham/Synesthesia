@@ -26,6 +26,7 @@ struct TileRecord: Equatable {
     var storey: Float
     var storeyLine: Float
     var padding = SIMD2<Float>()
+    var storeyGlow: SIMD4<Float>
 
     init(_ tile: StageTile, theme: Theme) {
         let (look, city, background) = (theme.tiles, theme.city.tiles, theme.canvas.background)
@@ -46,6 +47,7 @@ struct TileRecord: Equatable {
         foot = city.footOpacity
         // The first is above what a tile with nothing waiting has.
         (firstStorey, storey, storeyLine) = (Float(theme.city.baseHeight), Float(theme.city.storey), city.storeyOpacity)
+        storeyGlow = tile.storeyGlow
         shape = tile.shape.rawValue
         flags = (tile.isSelected ? 2 : 0) | (tile.isGated ? 16 : 0) | (tile.isDenying ? 32 : 0) | (tile.isCopy ? 64 : 0)
     }
@@ -65,9 +67,10 @@ struct PlateRecord: Equatable {
     var glow: Float
     var reach: Float
     var shape: Int32
-    /// 1 dashed, 2 only a glow.
+    /// 1 dashed, 2 only a glow, 4 facing the view.
     var flags: Int32
-    var padding = SIMD2<Float>()
+    /// What it turns about, if it faces the view.
+    var anchor = SIMD2<Float>()
 
     init(_ region: StageRegion, theme: Theme) {
         fill = theme.city.onGround(region.fill, over: theme.canvas.background)
@@ -79,7 +82,8 @@ struct PlateRecord: Equatable {
         glow = max(region.glow, region.isHovered ? 0.35 : 0, region.isSelected ? 0.6 : 0)
         reach = 12
         shape = TileShape.rectangle.rawValue
-        flags = region.isDashed ? 1 : 0
+        flags = (region.isDashed ? 1 : 0) | (region.anchor == nil ? 0 : 4)
+        if let place = region.anchor { anchor = SIMD2(place) }
     }
 
     /// The glow on the ground round a tile that's hovered over, selected or failing; nil if it has none.
@@ -161,7 +165,18 @@ extension BoundingBox {
 
     /// With room for the outlines and glows, whose size follows the zoom: this is only for leaving out what's out of sight.
     init(_ plates: [PlateRecord], unitsPerPoint: Float) {
-        self = plates.reduce(into: .empty) { $0.add($1.center, reach: $1.extent + $1.reach * 4 * Swift.max(unitsPerPoint, 1), from: 0, to: unitsPerPoint * 2) }
+        self = plates.reduce(into: .empty) { box, plate in
+            let reach = plate.extent + plate.reach * 4 * Swift.max(unitsPerPoint, 1)
+            if plate.flags & 4 != 0 {
+                box.add(turning: plate.center - reach, plate.center + reach, about: plate.anchor)
+            } else {
+                box.add(plate.center, reach: reach, from: 0, to: unitsPerPoint * 2)
+            }
+        }
+    }
+
+    init(_ glyphs: [GlyphInstance]) {
+        self = glyphs.reduce(into: .empty) { $0.add(turning: $1.origin, $1.origin + $1.size, about: $1.anchor) }
     }
 
     init(_ wires: [WireRecord], unitsPerPoint: Float) {
@@ -180,6 +195,12 @@ extension BoundingBox {
         let size = (batch.streams.map(\.size).max() ?? 0) * 4 + unitsPerPoint * 8
         let highest = batch.streams.map { Swift.max($0.startHeight, $0.endHeight) + $0.lift }.max() ?? 0
         self = batch.points.reduce(into: .empty) { $0.add(SIMD2($1.x, $1.y), reach: SIMD2(repeating: size), from: 0, to: highest + size) }
+    }
+
+    /// Whichever way a label from `low` to `high` on the page turns about its anchor, it's no further from it.
+    private mutating func add(turning low: SIMD2<Float>, _ high: SIMD2<Float>, about anchor: SIMD2<Float>) {
+        let reach = simd_length(simd_max(simd_abs(low - anchor), simd_abs(high - anchor)))
+        add(anchor, reach: SIMD2(repeating: reach), from: -reach, to: reach)
     }
 
     private mutating func add(_ center: SIMD2<Float>, reach: SIMD2<Float>, from low: Float, to high: Float) {

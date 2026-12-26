@@ -1,18 +1,20 @@
 import CoreGraphics
 import CoreText
 import Metal
+import Stage
+import simd
 
 /// Glyphs as signed distance fields in one texture, made on first use with Core Text, so text is sharp at every
 /// zoom from one drawing of each glyph (design, section 7).
 @MainActor
-final class GlyphAtlas {
+package final class GlyphAtlas {
     /// The size glyphs are drawn at in the atlas, in pixels to the em.
-    static let em: CGFloat = 48
+    package static let em: CGFloat = 48
     /// Glyphs are drawn this many times larger to find their outlines, so edges fall between pixels, not on them.
     static let supersample = 4
     /// How far, in texels, distances are kept from each glyph's outline.
-    static let spread: CGFloat = 5
-    static let side = 2048
+    package static let spread: CGFloat = 5
+    package static let side = 2048
 
     struct Entry {
         /// Where it is in the atlas, from 0 to 1.
@@ -28,7 +30,9 @@ final class GlyphAtlas {
         var glyph: CGGlyph
     }
 
-    let texture: MTLTexture
+    package let texture: MTLTexture
+    /// How many glyphs have been drawn in it, for a copy of it to tell whether it's behind.
+    package private(set) var drawn = 0
     private var entries: [Key: Entry?] = [:]
     private var fonts: [String: CTFont] = [:]
     // Shelf packing: rows of glyphs, left to right, top to bottom.
@@ -36,13 +40,35 @@ final class GlyphAtlas {
     private var shelfY = 1
     private var shelfHeight = 0
 
-    init?(device: MTLDevice) {
+    package init?(device: MTLDevice) {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: Self.side, height: Self.side, mipmapped: false)
         descriptor.usage = .shaderRead
         descriptor.storageMode = .managed
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
         texture.label = "Glyph atlas"
         self.texture = texture
+    }
+
+    /// The glyphs of lines of text, each where it goes in the stage's units, drawn in the atlas first if they're new.
+    package func glyphs(of texts: [StageText], pixelsPerUnit: CGFloat = 1) -> [GlyphInstance] {
+        texts.flatMap { text in
+            let k = text.font.size / Self.em
+            let pixelsPerTexel = Float(k * pixelsPerUnit)
+            return TextShaper.shared.shape(text.string, font: text.font).glyphs.compactMap { glyph -> GlyphInstance? in
+                guard let entry = entry(for: glyph.glyph, in: glyph.font) else { return nil }
+                // The glyph's box, y up from its origin, turned to world units, y down.
+                let origin = CGPoint(
+                    x: text.origin.x + glyph.position.x + entry.origin.x * k,
+                    y: text.origin.y + glyph.position.y - (entry.origin.y + entry.size.height) * k
+                )
+                return GlyphInstance(
+                    color: text.color, origin: SIMD2(Float(origin.x), Float(origin.y)),
+                    size: SIMD2(Float(entry.size.width * k), Float(entry.size.height * k)),
+                    uvMin: entry.uvMin, uvMax: entry.uvMax, pixelsPerTexel: pixelsPerTexel, spread: Float(Self.spread),
+                    anchor: SIMD2(Float(text.anchor.x), Float(text.anchor.y))
+                )
+            }
+        }
     }
 
     /// The glyph's place in the atlas, drawing it there first if it's new; nil for one with nothing to draw, such
@@ -105,6 +131,7 @@ final class GlyphAtlas {
         )
         shelfX += width + 1
         shelfHeight = max(shelfHeight, height)
+        drawn += 1
         return entry
     }
 
@@ -203,4 +230,36 @@ final class GlyphAtlas {
             d[q] = Float((q - p) * (q - p)) + f[p]
         }
     }
+}
+
+/// What the stage's renderers share about text, in Metal. It goes after `metal_stdlib` in a renderer's own shaders.
+package let glyphShaderSource = #"""
+struct Glyph {
+    float4 color;
+    float2 origin;      // world, top left
+    float2 size;        // world
+    float2 uvMin;
+    float2 uvMax;
+    float pixelsPerTexel;
+    float spread;       // texels
+    float2 anchor;      // world: what it turns about where it's seen at a tilt
+};
+
+/// How much of a pixel a glyph covers, from its distance field there.
+float glyphCoverage(float sampled, float spread, float pixelsPerTexel) {
+    float distance = (sampled - 0.5) * 2.0 * spread * pixelsPerTexel;
+    return clamp(distance + 0.5, 0.0, 1.0);
+}
+"""#
+
+/// A glyph as the shaders read it.
+package struct GlyphInstance: Equatable, Sendable {
+    package var color: SIMD4<Float>
+    package var origin: SIMD2<Float>
+    package var size: SIMD2<Float>
+    var uvMin: SIMD2<Float>
+    var uvMax: SIMD2<Float>
+    var pixelsPerTexel: Float
+    var spread: Float
+    package var anchor: SIMD2<Float>
 }

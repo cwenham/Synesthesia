@@ -34,6 +34,24 @@ extension StageColor {
 
     /// Mixed toward `other` by `amount`, from 0 (all this) to 1 (all other).
     public func mixed(with other: StageColor, by amount: Float) -> StageColor { self + (other - self) * amount }
+
+    /// How bright it looks, from 0 to 1, as the web's contrast rules have it.
+    public var luminance: Float { 0.2126 * Self.linear(x) + 0.7152 * Self.linear(y) + 0.0722 * Self.linear(z) }
+
+    /// A channel in linear light, where brightness adds up, from sRGB.
+    private static func linear(_ c: Float) -> Float { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+
+    /// Turned toward white, only as far as it takes to be `ratio` times as bright as `background`; as it is if it already is.
+    public func lightened(toContrast ratio: Float, with background: StageColor) -> StageColor {
+        let (own, needed) = (luminance, Swift.min(ratio * (background.luminance + 0.05) - 0.05, 1))
+        guard own < needed else { return self }
+        let share = (needed - own) / (1 - own)
+        func channel(_ c: Float) -> Float {
+            let linear = Self.linear(c), mixed = linear + (1 - linear) * share
+            return mixed <= 0.0031308 ? 12.92 * mixed : 1.055 * pow(mixed, 1 / 2.4) - 0.055
+        }
+        return StageColor(channel(x), channel(y), channel(z), w)
+    }
 }
 
 /// A tile's outline, from what its verb does (the theme notes in the design).
@@ -74,6 +92,9 @@ public struct StageTile: Sendable, Equatable {
     /// How tall it stands where it's seen at a tilt, in world units: taller the more messages wait at it
     /// (``CityLook/height(queued:)``). The flat view draws every tile with the theme's depth.
     public var height: CGFloat
+    /// How brightly the lines round it between storeys glow, from 0 to 1, for those it has just reached: the nth line's is at
+    /// n % 4. Seen at a tilt only.
+    public var storeyGlow = SIMD4<Float>()
 
     public init(
         id: String, shape: TileShape, frame: CGRect, color: StageColor, flash: Float = 0, isHovered: Bool = false,
@@ -280,7 +301,8 @@ public struct StageFont: Sendable, Hashable, Codable {
     }
 }
 
-/// A line of text in world units, aligned left from its origin, which is on its baseline.
+/// A line of text in world units, aligned left from its origin, which is on its baseline. Seen at a tilt, it turns about its
+/// anchor to face the camera: what's right of the anchor on the page, or below it, is right of it or below it in the view.
 public struct StageText: Sendable, Equatable {
     public var string: String
     public var origin: CGPoint
@@ -288,8 +310,11 @@ public struct StageText: Sendable, Equatable {
     public var color: StageColor
     /// The tile it labels, if any.
     public var tile: String?
+    /// The point on the ground that it's a label of.
+    public var anchor: CGPoint
 
-    public init(_ string: String, at origin: CGPoint, font: StageFont, color: StageColor, tile: String? = nil) {
+    public init(_ string: String, at origin: CGPoint, of anchor: CGPoint? = nil, font: StageFont, color: StageColor, tile: String? = nil) {
+        self.anchor = anchor ?? origin
         self.string = string
         self.origin = origin
         self.font = font
@@ -314,11 +339,15 @@ public struct StageRegion: Sendable, Equatable {
     public var isSelected: Bool
     /// A glow round it, from 0 to 1, such as for a host that's busy.
     public var glow: Float
+    /// The point on the ground it turns about to face the camera, as text does, if it's part of a label; nil for one that lies
+    /// on the ground.
+    public var anchor: CGPoint?
 
     public init(
         id: String, frame: CGRect, cornerRadius: CGFloat, fill: StageColor, stroke: StageColor, strokeWidth: Float = 1.5,
-        isDashed: Bool = false, isHovered: Bool = false, isSelected: Bool = false, glow: Float = 0
+        isDashed: Bool = false, isHovered: Bool = false, isSelected: Bool = false, glow: Float = 0, anchor: CGPoint? = nil
     ) {
+        self.anchor = anchor
         self.id = id
         self.frame = frame
         self.cornerRadius = cornerRadius

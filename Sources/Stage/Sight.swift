@@ -58,3 +58,38 @@ struct Sight {
         zip(wire.points, wire.lengths).map { camera.viewPoint($0, height: wire.height(at: $1), in: viewSize) }
     }
 }
+
+/// A rect on the ground as the view has it: turned by quarters to the heading, so its far side is at the top and its left is on
+/// the left, for putting a label at one of its corners whichever way it's seen from.
+struct ViewedRect {
+    /// The far left corner.
+    let corner: CGPoint
+    /// Its size across the view, and into it.
+    let width: CGFloat
+    let depth: CGFloat
+    private let right: CGVector
+    private let near: CGVector
+
+    init(_ rect: CGRect, heading: CGFloat) {
+        let quarter = Int((heading / (.pi / 2)).rounded()) & 3
+        right = [CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: 1), CGVector(dx: -1, dy: 0), CGVector(dx: 0, dy: -1)][quarter]
+        near = CGVector(dx: -right.dy, dy: right.dx)
+        corner = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)][quarter]
+        (width, depth) = quarter & 1 == 0 ? (rect.width, rect.height) : (rect.height, rect.width)
+    }
+
+    /// The point `across` to the right of the far left corner, and `nearer` toward the viewer.
+    func point(across: CGFloat, nearer: CGFloat) -> CGPoint {
+        CGPoint(x: corner.x + right.dx * across + near.dx * nearer, y: corner.y + right.dy * across + near.dy * nearer)
+    }
+}
+
+extension CGRect {
+    /// Where a label of something standing on it goes from: the left end, in the view, of its near side.
+    func labelAnchor(heading: CGFloat) -> CGPoint {
+        guard heading != 0 else { return CGPoint(x: minX, y: maxY) }
+        let (c, s) = (cos(heading), sin(heading))
+        let across = width / 2 * abs(c) + height / 2 * abs(s), toward = width / 2 * abs(s) + height / 2 * abs(c)
+        return CGPoint(x: midX - c * across - s * toward, y: midY - s * across + c * toward)
+    }
+}

@@ -81,7 +81,7 @@ let stageShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
 
-""" + shapeShaderSource + particleShaderSource + #"""
+""" + shapeShaderSource + particleShaderSource + glyphShaderSource + #"""
 
 struct Uniforms {
     float2 viewSize;      // points
@@ -521,18 +521,6 @@ fragment float4 region_fragment(RegionOut in [[stage_in]], constant Uniforms& u 
 
 // MARK: Text, from a glyph atlas of signed distances.
 
-struct Glyph {
-    float4 color;
-    float2 origin;      // world, top left
-    float2 size;        // world
-    float2 uvMin;
-    float2 uvMax;
-    float pixelsPerTexel;
-    float spread;       // texels
-    float padding0;
-    float padding1;
-};
-
 struct GlyphOut {
     float4 position [[position]];
     float2 uv;
@@ -556,9 +544,7 @@ vertex GlyphOut glyph_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], c
 
 fragment float4 glyph_fragment(GlyphOut in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
     constexpr sampler linear(filter::linear, address::clamp_to_edge);
-    float sampled = atlas.sample(linear, in.uv).r;
-    float distance = (sampled - 0.5) * 2.0 * in.spread * in.pixelsPerTexel;
-    float alpha = clamp(distance + 0.5, 0.0, 1.0);
+    float alpha = glyphCoverage(atlas.sample(linear, in.uv).r, in.spread, in.pixelsPerTexel);
     return premultiply(in.color.rgb, in.color.a * alpha);
 }
 """#

@@ -21,8 +21,6 @@ struct Prism {
 
     private(set) var vertices: [Vertex] = []
     private(set) var indices: [UInt32] = []
-    /// The way round the side.
-    private(set) var around: Float = 0
 
     init(_ shape: TileShape, size: CGSize, cornerRadius: Float) {
         let outline = Outline(shape, size: size, cornerRadius: cornerRadius).points
@@ -34,6 +32,7 @@ struct Prism {
         let count = UInt32(outline.count)
         for index in 0..<count { indices += [0, 1 + (index + 1) % count, 1 + index] }
         // The side, a strip that ends where it began.
+        var around: Float = 0
         for (index, point) in (outline + outline.prefix(1)).enumerated() {
             if index > 0 { around += simd_distance(point.place, outline[index - 1].place) }
             for top in [Float(0), 1] { vertices.append(Vertex(local: point.place, normal: point.normal, side: 1, top: top, run: around)) }
