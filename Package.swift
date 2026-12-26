@@ -18,6 +18,7 @@ let package = Package(
         .library(name: "LayoutKit", targets: ["LayoutKit"]),
         .library(name: "Stage", targets: ["Stage"]),
         .library(name: "MetalStage", targets: ["MetalStage"]),
+        .library(name: "RealityStage", targets: ["RealityStage"]),
         .library(name: "SynesthesiaUI", targets: ["SynesthesiaUI"]),
         .library(name: "Assistant", targets: ["Assistant"]),
         .library(name: "LanguageClient", targets: ["LanguageClient"]),
@@ -55,6 +56,9 @@ let package = Package(
         // Optimised even in debug builds: drawing each glyph's distance field takes seconds unoptimised, on the main
         // thread, which stalls the canvas the first time it draws and every test running beside the renderer's.
         .target(name: "MetalStage", dependencies: ["Stage"], swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        // The RealityKit renderer of the stage, which draws it as a city, shared by the Mac and iPad. It takes the shapes'
+        // shader code from the Metal one.
+        .target(name: "RealityStage", dependencies: ["Stage", "MetalStage"]),
         // The tools Claude uses, written once (design, section 8), the MCP server that offers them, and the Claude API
         // client and tool loop the sidebar uses.
         .target(name: "Assistant", dependencies: ["ContinuumKit", "Stage", "FlowKit", "MeepClient", "Transport", "CodeEditing", "LanguageClient"]),
@@ -78,6 +82,7 @@ let package = Package(
         .testTarget(name: "LayoutKitTests", dependencies: ["LayoutKit"]),
         .testTarget(name: "StageTests", dependencies: ["TestSupport", "Stage", "ContinuumKit", "Simulation", "MeepClient"]),
         .testTarget(name: "MetalStageTests", dependencies: ["TestSupport", "MetalStage", "Stage", "ContinuumKit", "Simulation", "MeepClient"]),
+        .testTarget(name: "RealityStageTests", dependencies: ["TestSupport", "RealityStage", "MetalStage", "Stage", "ContinuumKit", "Simulation", "MeepClient"]),
         .testTarget(name: "AssistantTests", dependencies: ["TestSupport", "Assistant", "ContinuumKit", "Simulation", "Stage", "Transport", "MeepClient", "CodeEditing", "LanguageClient"], resources: [.copy("Fixtures")]),
         .testTarget(name: "SynesthesiaUITests", dependencies: ["TestSupport", "Credentials", "Transport", "SynesthesiaUI", "Stage", "ContinuumKit", "Simulation", "MeepClient", "LanguageClient", "CodeEditing", "Assistant"]),
     ]

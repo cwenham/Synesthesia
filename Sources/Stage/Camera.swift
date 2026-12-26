@@ -91,6 +91,9 @@ public struct Camera: Sendable, Equatable {
         isFlat ? scale : Projection(self, in: size).scale(at: world)
     }
 
+    /// How far it is from the ground at the middle of the view, in world units, for a renderer that draws in perspective.
+    public func distance(in size: CGSize) -> CGFloat { Projection(self, in: size).distance }
+
     /// The line of sight through a point of the view, for finding what it meets first. On a map it comes straight down, so
     /// how tall something is makes no difference to where it's pointed at.
     public func ray(through view: CGPoint, in size: CGSize) -> StageRay {

@@ -476,9 +476,18 @@ public struct CityLook: Sendable, Equatable, Codable {
     /// drawn, so busy ones stand out and those that cross come apart.
     public var quietLift: CGFloat
     public var busyLift: CGFloat
+    public var tiles: Surface
     public var light: Light
     public var ground: Ground
     public var tilt: Tilt
+
+    /// What tiles are made of: the background's colour, turned toward their own by these shares, from 0 to 1.
+    public struct Surface: Sendable, Equatable, Codable {
+        public var face: Float
+        public var side: Float
+        /// How strongly the line round a tile's foot is drawn, from 0 to 1.
+        public var footOpacity: Float
+    }
 
     /// The sun, and the light that comes from everywhere.
     public struct Light: Sendable, Equatable, Codable {
@@ -517,6 +526,7 @@ public struct CityLook: Sendable, Equatable, Codable {
 
     public static let standard = CityLook(
         baseHeight: 10, tallest: 130, fullQueue: 100_000, heightSeconds: 1, quietLift: 0.08, busyLift: 0.24,
+        tiles: Surface(face: 0.2, side: 0.3, footOpacity: 0.25),
         light: Light(color: StageColor(hex: 0xFFF4E2), bearing: -40 * .pi / 180, elevation: 52 * .pi / 180, strength: 0.65),
         ground: Ground(grid: StageColor(hex: 0x23262E), gridSpacing: 120, fadeFrom: 2.5, fadeTo: 7),
         tilt: Tilt(from: 0.12, to: 0.9, most: 52 * .pi / 180)

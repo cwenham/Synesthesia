@@ -1,0 +1,312 @@
+import MetalStage
+
+/// Our own declarations of the RealityKit surface-shader functions the stage uses, so its shaders can be compiled when the
+/// renderer starts, as the Metal stage's are: RealityKit's header is in Xcode, not on the system. The names, namespaces and
+/// address spaces are those of `RealityKitSurfaceShader.h`, so they link to RealityKit's functions when a material is made.
+/// If those ever change, making the material fails; `RealityStageTests` draws one and checks its colours.
+let surfacePrelude = #"""
+namespace realitykit {
+namespace surface {
+struct surface_data_t;
+namespace api {
+[[visible]] float4 custom_parameter(thread surface_data_t &data);
+[[visible]] float2 uv0(thread surface_data_t &data);
+[[visible]] float2 uv1(thread surface_data_t &data);
+[[visible]] float4 uv2(thread surface_data_t &data);
+[[visible]] float4 uv3(thread surface_data_t &data);
+[[visible]] float4 uv4(thread surface_data_t &data);
+[[visible]] float4 uv5(thread surface_data_t &data);
+[[visible]] void set_base_color(half3 value, thread surface_data_t &data);
+[[visible]] void set_emissive_color(half3 value, thread surface_data_t &data);
+[[visible]] void set_opacity(half value, thread surface_data_t &data);
+[[visible]] void set_roughness(half value, thread surface_data_t &data);
+[[visible]] void set_metallic(half value, thread surface_data_t &data);
+[[visible]] void set_specular(half value, thread surface_data_t &data);
+[[visible]] void set_ambient_occlusion(half value, thread surface_data_t &data);
+}
+}
+struct surface_parameters {
+    thread surface::surface_data_t &data;
+};
+}
+namespace rk = realitykit::surface::api;
+"""#
+
+/// What the kernels write and the surfaces read. Every mesh of the stage has these vertices; what the channels hold is up to
+/// its kernel and its surface.
+///
+/// - Tiles: `local` is a point of the face from its middle, or how far round the side and up it a point is; `extent` half the
+///   face's size, or the side's length and height; `a` the shape, flags, the outline's width, and how strong the bevel
+///   is or -1 on a side; `b` the corner radius, the bevel's inset and the dashes' length and share, or on a side how strong the
+///   line round the foot is.
+/// - Plates: `a` the shape, flags, the outline's width in pixels and the glow; `b` the corner radius and the glow's reach.
+/// - Wires: `local` along and across; `extent` the length and half the width; `b` the dashes' length and share, and how far
+///   into a dash the segment starts.
+let stageVertexSource = #"""
+struct StageVertex {
+    packed_float3 position;
+    packed_float3 normal;
+    packed_float2 local;
+    packed_float2 extent;
+    uint first;             // a colour
+    uint second;
+    packed_half4 a;
+    packed_half4 b;
+};
+"""#
+
+/// The surfaces. Colours come in as the theme has them, in sRGB, and are mixed so, as the Metal stage does; RealityKit
+/// takes them linear.
+let surfaceShaderSource = "#include <metal_stdlib>\nusing namespace metal;\n" + surfacePrelude + shapeShaderSource + #"""
+
+float3 linear(float3 c) {
+    return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+
+/// A colour that's the same whichever way the light falls.
+void glowing(float4 color, realitykit::surface_parameters params) {
+    rk::set_emissive_color(half3(linear(color.rgb)), params.data);
+    rk::set_opacity(half(color.a), params.data);
+}
+
+/// A matt colour that the sun lights, over what comes from everywhere, with `lines` over it that shine by themselves.
+/// Nothing around it is reflected in it. It's as rough as can be, though RealityKit then lights it a little less from some
+/// sides than others: anything smoother shows the sun as a white glint, whatever its specular is set to.
+void matt(float3 color, float4 lines, float opacity, realitykit::surface_parameters params) {
+    // Seen through, RealityKit would still add a little of the sun's glare.
+    if (opacity < 0.002) discard_fragment();
+    float everywhere = rk::custom_parameter(params.data).x;
+    float3 lit = linear(color) * (1 - lines.a);
+    rk::set_base_color(half3(lit), params.data);
+    rk::set_emissive_color(half3(lit * everywhere + linear(lines.rgb) * lines.a), params.data);
+    rk::set_opacity(half(opacity), params.data);
+    rk::set_roughness(1, params.data);
+    rk::set_metallic(0, params.data);
+    rk::set_specular(0, params.data);
+    rk::set_ambient_occlusion(0, params.data);
+}
+
+/// A line `width` pixels wide, but at least as wide as the Metal stage draws it close up.
+float lineWidth(float width, float px) { return clamp(width * px, 0.9, width * 1.875 * px); }
+
+float dashes(float place, float length, float share) {
+    return length > 0 ? step(1.0 - share, fract(place / length)) : 1.0;
+}
+
+struct TileSurface {
+    float2 local, extent;
+    float4 color, line;
+    int shape, flags;       // flags as the Metal stage's: 2 selected, 16 gated, 32 denying, 64 copy
+    float width;
+    float bevel;
+    bool isSide;
+    float foot;
+    float radius, inset, dashLength, dashShare;
+};
+
+TileSurface tileSurface(realitykit::surface_parameters params) {
+    float4 a = rk::uv4(params.data), b = rk::uv5(params.data);
+    TileSurface t;
+    t.local = rk::uv0(params.data); t.extent = rk::uv1(params.data);
+    t.color = rk::uv2(params.data); t.line = rk::uv3(params.data);
+    t.shape = int(a.x + 0.5); t.flags = int(a.y + 0.5); t.width = a.z; t.bevel = a.w; t.isSide = a.w < -0.5; t.foot = b.x;
+    t.radius = b.x; t.inset = b.y; t.dashLength = b.z; t.dashShare = b.w;
+    return t;
+}
+
+[[visible]] void tile_surface(realitykit::surface_parameters params) {
+    TileSurface t = tileSurface(params);
+    float3 color = t.line.rgb;
+    float line;
+    if (t.isSide) {
+        // The outline carries on over the edge, and there's a faint one round the foot.
+        float px = max(fwidth(t.local.y), 1e-5);
+        float width = lineWidth(t.width, px) * 0.5;
+        line = max(fill(t.extent.y - t.local.y - width, px), fill(t.local.y - width, px) * t.foot);
+    } else {
+        float d = sdShape(t.local, t.shape, t.extent, t.radius, t.radius);
+        float px = max(fwidth(d), 1e-5);
+        float width = lineWidth(t.width, px);
+        line = stroke(d + width * 0.5, width, px);
+        if ((t.flags & 64) != 0) line *= dashes(dashPlace(t.local, t.shape, t.extent), t.dashLength, t.dashShare);
+        line = max(line, t.bevel * stroke(d + t.inset, width * 0.6, px));
+        if ((t.flags & 16) != 0) {
+            float size = min(t.extent.x, t.extent.y) * (t.shape == 0 || t.shape == 1 ? 0.8 : 0.55);
+            float lock = sdLock(t.local - lockCentre(t.shape, t.extent), size);
+            float lockPx = max(fwidth(lock), 1e-5);
+            float covered = size / lockPx > 9.0 ? 0.85 * fill(lock, lockPx) * fill(d, px) : 0.0;
+            // Refusing messages, the lock alone turns the colour of errors.
+            if (covered > line && (t.flags & 32) != 0) color = rk::custom_parameter(params.data).yzw;
+            line = max(line, covered);
+        }
+    }
+    matt(t.color.rgb, float4(color, line), 1, params);
+}
+
+/// A tile that isn't running yet, or is being mended: a faint face and an outline of dashes, flat on the ground.
+[[visible]] void ghost_surface(realitykit::surface_parameters params) {
+    TileSurface t = tileSurface(params);
+    float d = sdShape(t.local, t.shape, t.extent, t.radius, t.radius);
+    float px = max(fwidth(d), 1e-5);
+    float width = lineWidth(t.width, px) * ((t.flags & 2) != 0 ? 1.0 : 1.2);
+    float dash = dashes(dashPlace(t.local, t.shape, t.extent), t.dashLength, t.dashShare);
+    float4 color = premultiply(t.color.rgb, t.color.a);
+    color = over(color, premultiply(t.line.rgb, dash * stroke(d + width * 0.5, width, px)));
+    glowing(float4(color.rgb / max(color.a, 1e-4), color.a), params);
+}
+
+/// A plate on the ground, or only the glow round one: the Metal stage's regions, and the glow round its tiles.
+[[visible]] void plate_surface(realitykit::surface_parameters params) {
+    float2 local = rk::uv0(params.data), extent = rk::uv1(params.data);
+    float4 plate = rk::uv2(params.data), edge = rk::uv3(params.data);
+    float4 a = rk::uv4(params.data), b = rk::uv5(params.data);
+    int shape = int(a.x + 0.5), flags = int(a.y + 0.5);     // 1 dashed, 2 only a glow
+    float d = sdShape(local, shape, extent, b.x, b.x);
+    float px = max(fwidth(d), 1e-5);
+    float inside = fill(d, px);
+    float outside = max(d, 0.0);
+    if ((flags & 2) != 0) {
+        // Brought to nothing where the plate's quad ends, so it doesn't end in a square.
+        float reach = max(b.y, 0.01);
+        float fade = saturate(1 - outside / (reach * 4));
+        matt(float3(0), float4(edge.rgb, 1), a.w * exp(-outside / reach) * fade * fade * (1 - inside), params);
+        return;
+    }
+    float width = a.z * px;
+    float line = clamp(0.5 - (abs(d + width * 0.5) - width * 0.5) / px, 0.0, 1.0);
+    if ((flags & 1) != 0) line *= step(0.45, fract((local.x + local.y) / (b.y * 0.75)));
+    float halo = exp(-(outside * outside) / max(b.y * b.y, 1e-6)) * (1 - inside) * a.w * 0.5;
+    // The outline and glow shine; the plate under them takes the light.
+    float lines = max(edge.a * line, halo);
+    float opacity = 1 - (1 - plate.a * inside) * (1 - lines);
+    matt(plate.rgb, float4(edge.rgb, lines / max(opacity, 1e-4)), opacity, params);
+}
+
+[[visible]] void wire_surface(realitykit::surface_parameters params) {
+    float2 local = rk::uv0(params.data), extent = rk::uv1(params.data);
+    float4 color = rk::uv2(params.data), b = rk::uv5(params.data);
+    float d = length(float2(local.x - clamp(local.x, 0.0, extent.x), local.y)) - extent.y;
+    float coverage = fill(d, max(fwidth(d), 1e-5));
+    if (b.x > 0) coverage *= step(fract((b.z + local.x) / b.x), b.y);
+    glowing(float4(color.rgb, color.a * coverage), params);
+}
+
+[[visible]] void ground_surface(realitykit::surface_parameters params) {
+    matt(rk::custom_parameter(params.data).yzw, float4(0), 1, params);
+}
+"""#
+
+/// The kernels that write the meshes: each takes a list of records the stage made, and writes every record's vertices.
+let kernelSource = "#include <metal_stdlib>\nusing namespace metal;\n" + stageVertexSource + #"""
+
+/// How the view sees the ground at its middle, for what keeps its size on screen.
+struct Placement {
+    float unitsPerPoint;
+    float unitsPerPixel;
+    uint verticesPerRecord;
+    uint count;
+};
+
+/// Heights that keep what lies on the ground apart: a share of a point on screen, so it's as good at every zoom.
+float above(int layer, constant Placement &p) { return float(layer) * 0.4 * p.unitsPerPoint; }
+
+struct TileRecord {
+    float4 face, side, line;
+    float2 center, extent;
+    float height, radius, inset, width;
+    float dashLength, dashShare;
+    float bevel, foot;
+    int shape, flags;
+    float2 padding;
+};
+
+struct PrismVertex {
+    float2 local;
+    float2 normal;
+    float side, top, run, padding;
+};
+
+kernel void place_tiles(device StageVertex *out [[buffer(0)]], const device TileRecord *tiles [[buffer(1)]],
+                        constant Placement &p [[buffer(2)]], const device PrismVertex *prism [[buffer(3)]],
+                        constant float &around [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+    TileRecord t = tiles[id / p.verticesPerRecord];
+    PrismVertex v = prism[id % p.verticesPerRecord];
+    bool side = v.side > 0.5;
+    float height = t.height * v.top;
+    StageVertex o;
+    o.position = float3(t.center.x + v.local.x, t.height > 0 ? height : above(3, p), t.center.y + v.local.y);
+    o.normal = side ? float3(v.normal.x, 0, v.normal.y) : float3(0, 1, 0);
+    o.local = side ? float2(v.run, height) : v.local;
+    o.extent = side ? float2(around, t.height) : t.extent;
+    o.first = pack_float_to_unorm4x8(side ? t.side : t.face);
+    o.second = pack_float_to_unorm4x8(t.line);
+    o.a = half4(half(t.shape), half(t.flags), half(t.width), side ? half(-1) : half(t.bevel));
+    o.b = side ? half4(half(t.foot), 0, 0, 0) : half4(half(t.radius), half(t.inset), half(t.dashLength), half(t.dashShare));
+    out[id] = o;
+}
+
+struct PlateRecord {
+    float4 fill, stroke;
+    float2 center, extent;
+    float radius, width, glow, reach;       // the reach in points, or in world units if it's only a glow
+    int shape, flags;
+    float2 padding;
+};
+
+float2 corner(uint id) { return float2(float(id & 1), float((id >> 1) & 1)); }
+
+kernel void place_plates(device StageVertex *out [[buffer(0)]], const device PlateRecord *plates [[buffer(1)]],
+                         constant Placement &p [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    PlateRecord r = plates[id / 4];
+    bool glow = (r.flags & 2) != 0;
+    float reach = glow ? r.reach : r.reach * p.unitsPerPoint;
+    float margin = reach * (glow ? 4.0 : 2.5) + (r.width + 2) * p.unitsPerPoint;
+    float2 local = (corner(id) * 2 - 1) * (r.extent + margin);
+    StageVertex o;
+    o.position = float3(r.center.x + local.x, above(1, p), r.center.y + local.y);
+    o.normal = float3(0, 1, 0);
+    o.local = local;
+    o.extent = r.extent;
+    o.first = pack_float_to_unorm4x8(r.fill);
+    o.second = pack_float_to_unorm4x8(r.stroke);
+    o.a = half4(half(r.shape), half(r.flags), half(r.width * p.unitsPerPoint / p.unitsPerPixel), half(r.glow));
+    o.b = half4(half(min(r.radius, min(r.extent.x, r.extent.y))), half(reach), 0, 0);
+    out[id] = o;
+}
+
+struct WireRecord {
+    float4 color;
+    float2 a, b;
+    float heightA, heightB;
+    float width;                            // pixels
+    float along;
+    float dashLength, dashShare;
+    int dashInPixels;
+    float padding;
+};
+
+kernel void place_wires(device StageVertex *out [[buffer(0)]], const device WireRecord *wires [[buffer(1)]],
+                        constant Placement &p [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    WireRecord w = wires[id / 4];
+    float2 delta = w.b - w.a;
+    float length = metal::length(delta);
+    float2 along = length > 0 ? delta / length : float2(1, 0);
+    float halfWidth = max(w.width * p.unitsPerPixel, 0.8) * 0.5;
+    // Room for its round ends and soft edges, more of it than on a map, since the view may tilt.
+    float reach = halfWidth + 3 * p.unitsPerPixel;
+    float2 c = corner(id);
+    float2 local = float2(mix(-reach, length + reach, c.x), mix(-reach, reach, c.y));
+    float2 place = w.a + along * local.x + float2(-along.y, along.x) * local.y;
+    float dash = w.dashInPixels != 0 ? max(w.dashLength * p.unitsPerPixel, 1e-6) : w.dashLength;
+    StageVertex o;
+    o.position = float3(place.x, mix(w.heightA, w.heightB, c.x) + above(2, p), place.y);
+    o.normal = float3(0, 1, 0);
+    o.local = local;
+    o.extent = float2(length, halfWidth);
+    o.first = pack_float_to_unorm4x8(w.color);
+    o.second = 0;
+    o.a = half4(0);
+    o.b = half4(half(dash), half(w.dashShare), dash > 0 ? half(fmod(w.along, dash)) : 0, 0);
+    out[id] = o;
+}
+"""#

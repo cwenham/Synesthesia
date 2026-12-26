@@ -141,6 +141,19 @@ In `Stage`, with nothing RealityKit-specific:
 - **Size in metres is the root's scale,** not a constant in the meshes. Meshes are built in world units, and the root's scale converts them. On the Mac and iPad that scale makes no visible difference, since the camera's distance follows the zoom. On visionOS, when it's built, it sets the Continuum to about a metre across (R4).
 - **Pictures:** `SYNESTHESIA_SNAPSHOTS` also saves `RealityRenderer`'s frames, so `RealityStageTests` can be looked at as `MetalStageTests` are. Tests draw a couple of frames before saving, since a new material's first frame is slow. They wait for `onComplete` asynchronously, since it comes on the main thread and blocking that deadlocks.
 
+**Done 26 December 2026,** in `RealityStage`, with `RealityStageTests`. Nothing in the app shows it yet: that's step 6. What came out differently, and what later steps should know:
+
+- **No identities needed.** Each mesh (`RecordMesh`) is made from a list of small records by a kernel that writes all their vertices, so the reconciler only compares lists. If they're the same it does nothing; if not, the GPU writes that mesh again (0.32 ms for 2,000 tiles in step 0). A mesh has room to spare, so tiles coming and going rarely make another. So `StageTile` still doesn't say which pipeline it's in. Steps 4 and 5 can use `RecordMesh` for particles and glyphs.
+- **Tiles have a mesh for each shape, size and ghostliness,** made again when the theme changes. Ghosts lie flat, in a see-through material of their own.
+- **All wires share one mesh,** in the order the stage gives them, since a casing has to cover the wires before it. The kernel gives each its dashes. Wires and plates are written again when the view zooms, since their widths are in pixels; panning, tilting and turning write nothing.
+- **The camera is always 2 m from the middle of the view,** and the root's scale follows the zoom instead. So the near plane, the shadows' reach and their bias hold at every zoom, and nothing has to set the near plane each frame. On visionOS the scale would be fixed.
+- **What lies on the ground** is layered by the order it's drawn in (`ModelSortGroup`, and materials that don't write depth), a fraction of a point apart in height.
+- **The ambient light is in the materials,** as a share of their colour that they give off themselves. RealityKit has no ambient light at macOS 15, and one from surroundings would differ between `RealityView` and `RealityRenderer`.
+- **Lit surfaces are fully rough.** Anything smoother shows the sun as a white glint, even with no specular. Fully rough, RealityKit lights a surface up to about 15% less from some angles, and pale colours a little more than dark ones, so the light's level is set for dark ones (`CityLook.Light.fullIntensity`, measured). Level ground in the sun then has the theme's colour to within 3 in 255 with a white sun; the theme's is slightly warm.
+- **A see-through lit material still adds the sun's glare where it's fully clear,** which showed as faint squares round plates, so the surface discards those pixels.
+- **An unlit surface's colours are exact:** a Tap's line matches the Metal stage's to within 1 in 255.
+- **The view's tone mapping** is still to be checked, in step 6.
+
 ### 4. Particles
 
 - **Streams are drawn by the GPU, as now.** A compute kernel turns each stream (path, spacing, phase, colour, style) into quads in a `LowLevelMesh` every frame, facing the camera, so a million messages a second still cost the same as one. The kernel is compiled at run time, as the Metal stage's shaders are.
