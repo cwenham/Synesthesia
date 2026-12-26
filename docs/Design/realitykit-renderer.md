@@ -221,6 +221,17 @@ In `Stage`, with nothing RealityKit-specific:
 - **`capture_view`** draws from `RealityRenderer` when the City view is shown. Done in step 6.
 - **Rules:** the tools stay written once, in `Assistant`. Their definitions change between conversations, never during one.
 
+**Done 26 December 2026,** in `Assistant/ViewTools.swift`. What came out differently, and what later steps should know:
+
+- **`show` takes `view`, `tilt` and `heading`** rather than one `angle`. The tilts are the menu's, by the same names (`ViewTilt.choices`), so what Claude picks is ticked in the menu. The heading is in degrees clockwise. A tilt or a heading brings up the City view, and asking for one with the Flat view is refused.
+- **It needs no address,** so Claude can change how the canvas is seen without moving it.
+- **It waits for the City view to be drawn,** up to 10 seconds the first time, so that a `capture_view` straight after shows it. If it can't be drawn, Claude is told why.
+- **`describe_view` has a `view` section:** the visualisation, Flat or City, and for the City its tilt, how many degrees that is from above, its heading and what a tile's height means. While the City is still being made, it says the canvas is flat.
+- **The sidebar's note** with each question says when the City view shows, and how it's tilted and turned, so "the tall one behind it" makes sense.
+- **`show` offers visualisations once there's more than one,** by `Visualization.name`, so there's nothing to add there when the next one comes. Register them before the tools are made, since the tools' definitions are fixed from then on.
+- **The style and tilt Claude chooses are kept between runs,** as the person's own are, and its description tells it to change them only when asked or when it helps.
+- **Turning waits for the City** (`VisualizationHost.face`). Before, turning in the second it takes to appear would have turned the Flat view's map.
+
 ### 8. Measure, then the background
 
 - **Measure** at 10,000 tiles and 50,000 particles across a mesh of simulated hosts, on a 120 Hz Mac (Apple silicon with ProMotion), profiling with Instruments' Metal System Trace, since RealityKit's own GPU time can't be read from code. Where it falls short, split tiles' meshes further by district, or thin out far districts sooner. Watch for the stall step 0 saw about one frame in 20.
@@ -263,7 +274,7 @@ Added 1 December 2026. More visualisations are planned besides the Continuum: on
   - **`VisualizationHost` calls `activate()` and `deactivate()`,** since step 6.
 - **With step 6:** `VisualizationHost`, with the shared pointer handling going through it. **Done.**
 - **After step 6:** the flip, tested with a visualisation that exists only in the tests, such as a plain grid of labelled tiles, so it's ready before the first real one. It could wait for the first real one instead; the seams are what matter now.
-- **In step 7:** `describe_view` names the visualisation and `show` can take one. The tools' definitions list every visualisation the app has, fixed when it's built, so they never change within a conversation.
+- **In step 7 (done):** `describe_view` names the visualisation and `show` can take one. The tools' definitions list every visualisation the app has, fixed when it's built, so they never change within a conversation.
 
 ## What changes elsewhere
 

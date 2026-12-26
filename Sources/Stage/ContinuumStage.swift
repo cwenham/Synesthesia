@@ -666,6 +666,7 @@ public final class ContinuumStage {
 
     /// Where the camera is going, or is, looking the way it will there.
     private var destination: Camera { settled(cameraEasing?.to ?? camera) }
+    public var settledCamera: Camera { destination }
 
     /// `camera` tilted and turned as the view is now, and as it will be once it has eased to its attitude.
     private func looking(_ camera: Camera) -> Camera { attitudeEasing.applied(to: camera, at: time, look: theme.city.tilt) }
@@ -1006,6 +1007,7 @@ public final class ContinuumStage {
 // MARK: As a visualisation
 
 extension ContinuumStage: TileEditing {
+    public var name: String { "Continuum" }
     public var title: String { "The Continuum: hosts and their pipelines" }
 
     /// The mesh, a host or a pipeline, or the module selected in it if it's the only one. It draws neither messages nor

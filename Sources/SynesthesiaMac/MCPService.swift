@@ -123,7 +123,7 @@ final class AppViewer: Viewer {
         }
     }
 
-    var visualization: (any Visualization)? { workspace.visualization }
+    var views: VisualizationHost { workspace.views }
 
     /// The canvas as it's drawn now, in the style it's in. A window that's covered doesn't draw, so a canvas that hasn't been
     /// drawn yet is drawn here, at the size of the window's canvas when it's known.

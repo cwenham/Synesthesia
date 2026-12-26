@@ -19,6 +19,20 @@ public enum ViewTilt: Hashable, Sendable {
     /// Low over the ground, where the tall stand out against what's behind them.
     public static let low = ViewTilt.held(70 * .pi / 180)
 
+    /// The tilts to choose from, in menus and by Claude.
+    public static let choices = [ViewTilt.withZoom, .fromAbove, .tilted, .low]
+
+    /// What it's called where it's chosen.
+    public var title: String {
+        switch self {
+        case .withZoom: "With the Zoom"
+        case .fromAbove: "From Above"
+        case .tilted: "Tilted"
+        case .low: "Low"
+        case .held(let pitch): "\(Int((pitch * 180 / .pi).rounded()))°"
+        }
+    }
+
     /// How far over it is at a zoom, in radians.
     func pitch(atScale scale: CGFloat, look: CityLook.Tilt) -> CGFloat {
         switch self {

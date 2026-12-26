@@ -38,6 +38,9 @@ public final class VisualizationHost {
     /// Whether the system asks for less motion; the view then tilts and turns at once.
     @ObservationIgnored public var reducesMotion = false
 
+    /// The way to face once there's a city to turn.
+    @ObservationIgnored private var headingToTake: CGFloat?
+
     /// `first` shows from the start.
     public init(_ first: any Visualization) {
         visualizations = [first]
@@ -67,22 +70,35 @@ public final class VisualizationHost {
     /// Whether it needs the city's renderer: in the City view, and until its tilt has eased away after it.
     public var drawsCity: Bool { canDrawCity && (style == .city || !showing.currentCamera.isFlat) }
 
-    /// Turns the view so that up the page is at the top again.
-    public func faceUp() {
-        var attitude = showing.attitude
-        attitude.heading = 0
-        showing.take(attitude, animated: !reducesMotion)
+    /// Whether the view can be tilted and turned now: only the City view can.
+    public var isTurnable: Bool { style == .city && canDrawCity }
+
+    /// Turns the City view so that `heading` is at the top (``Camera/heading``), once it's there to turn.
+    public func face(_ heading: CGFloat) {
+        guard isTurnable else {
+            headingToTake = style == .city ? heading : nil
+            return
+        }
+        showing.take(ViewAttitude(tilt: tilt, heading: heading), animated: !reducesMotion)
     }
+
+    /// Turns the view so that up the page is at the top again.
+    public func faceUp() { face(0) }
 
     /// Turns the view a step clockwise, or the other way, about its middle.
     public func turn(clockwise: Bool) {
-        var attitude = showing.attitude
-        attitude.heading += clockwise ? .pi / 4 : -.pi / 4
-        showing.take(attitude, animated: !reducesMotion)
+        face((headingToTake ?? showing.attitude.heading) + (clockwise ? .pi / 4 : -.pi / 4))
+    }
+
+    /// Turns the view about `point`, as a hand on it does: at once.
+    public func turn(by angle: CGFloat, at point: CGPoint) {
+        guard isTurnable else { return }
+        showing.turn(by: angle, at: point)
     }
 
     private func look(animated: Bool) {
-        let isCity = style == .city && canDrawCity
-        showing.take(isCity ? ViewAttitude(tilt: tilt, heading: showing.attitude.heading) : .map, animated: animated && !reducesMotion)
+        let attitude = isTurnable ? ViewAttitude(tilt: tilt, heading: headingToTake ?? showing.attitude.heading) : .map
+        if isTurnable || style == .flat { headingToTake = nil }
+        showing.take(attitude, animated: animated && !reducesMotion)
     }
 }

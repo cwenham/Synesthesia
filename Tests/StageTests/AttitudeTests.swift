@@ -180,6 +180,29 @@ struct AttitudeTests {
         #expect(abs(canvas.currentCamera.heading + .pi / 4) < 1e-9)
     }
 
+    /// Asked to turn before there's a city to turn, it does once there is, and the Flat view's map never turns.
+    @Test func turningWaitsForTheCity() async throws {
+        let fixture = try await Fixture(size: size)
+        defer { fixture.stop() }
+        let (canvas, host) = (fixture.canvas, fixture.host)
+        canvas.show(orders, animated: false)
+        host.face(1)
+        host.turn(clockwise: true)
+        host.style = .city
+        host.turn(clockwise: true)
+        host.turn(clockwise: true)
+        host.turn(by: 0.3, at: CGPoint(x: 400, y: 300))
+        fixture.run(1) { #expect($0.isFlat) }
+        host.canDrawCity = true
+        fixture.run(1)
+        #expect(abs(canvas.currentCamera.heading - .pi / 2) < 1e-9, "two steps, since the City view was chosen")
+        host.style = .flat
+        fixture.run(1)
+        host.style = .city
+        fixture.run(1)
+        #expect(canvas.currentCamera.heading == 0, "and not again")
+    }
+
     @Test func withLessMotionItTiltsAtOnce() async throws {
         let fixture = try await Fixture(size: size)
         defer { fixture.stop() }
@@ -192,17 +215,20 @@ struct AttitudeTests {
     }
 
     @Test func tiltsAreKeptAsText() {
-        for tilt in [ViewTilt.withZoom, .fromAbove, .tilted, .low] { #expect(ViewTilt(rawValue: tilt.rawValue) == tilt) }
+        #expect(ViewTilt.choices.map(\.title) == ["With the Zoom", "From Above", "Tilted", "Low"] && ViewTilt.held(0.5).title == "29°")
+        for tilt in ViewTilt.choices { #expect(ViewTilt(rawValue: tilt.rawValue) == tilt) }
         for text in ["", "askew", "-1", "3"] { #expect(ViewTilt(rawValue: text) == nil) }
     }
 
     /// Something else to show, which only takes down what it's told.
     private final class Blank: Visualization {
+        var name = "Blank"
         var title = "Nothing"
         var viewFocus = ViewFocus()
         var isActive = true
         var attitude = ViewAttitude.map
         var currentCamera: Camera { attitude.applied(to: Camera(), look: Theme.standard.city.tilt) }
+        var settledCamera: Camera { currentCamera }
         var currentViewSize = CGSize.zero
         func show(_ focus: ViewFocus, animated: Bool) { viewFocus = focus }
         func activate() { isActive = true }

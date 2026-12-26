@@ -178,9 +178,9 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
     /// Two fingers turning turn the City view, about the pointer. Let go near enough to upright, it goes the rest of the way.
     override func rotate(with event: NSEvent) {
-        guard host.style == .city, host.canDrawCity else { return }
+        guard host.isTurnable else { return }
         // AppKit has the fingers' turn anticlockwise, and turning the ground that way turns the view clockwise.
-        canvas.turn(by: CGFloat(event.rotation) * .pi / 180, at: location(of: event))
+        host.turn(by: CGFloat(event.rotation) * .pi / 180, at: location(of: event))
         canvas.hover(at: nil)
         if event.phase == .ended, abs(canvas.attitude.heading) < 7 * .pi / 180 { host.faceUp() }
     }

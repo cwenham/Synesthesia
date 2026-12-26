@@ -64,11 +64,10 @@ public struct TiltPicker: View {
 
     public var body: some View {
         Picker("Tilt", selection: $views.tilt) {
-            Text("With the Zoom").tag(ViewTilt.withZoom)
-            Divider()
-            Text("From Above").tag(ViewTilt.fromAbove)
-            Text("Tilted").tag(ViewTilt.tilted)
-            Text("Low").tag(ViewTilt.low)
+            ForEach(ViewTilt.choices, id: \.self) { tilt in
+                Text(tilt.title).tag(tilt)
+                if tilt == .withZoom { Divider() }
+            }
         }
     }
 }
@@ -118,7 +117,7 @@ struct Compass: View {
                         let angle = Angle(radians: atan2(drag.location.y - Self.size / 2, drag.location.x - Self.size / 2))
                         if let grip {
                             let view = views.showing.currentViewSize
-                            views.showing.turn(
+                            views.turn(
                                 by: (grip - angle).radians.remainder(dividingBy: 2 * .pi), at: CGPoint(x: view.width / 2, y: view.height / 2)
                             )
                         }

@@ -37,6 +37,8 @@ public struct ViewFocus: Hashable, Sendable {
 /// only by this. What only some can do is in a protocol of its own, such as ``TileEditing``, asked for with `as?`.
 @MainActor
 public protocol Visualization: AnyObject {
+    /// What it's called, among those there are to choose from.
+    var name: String { get }
     /// What it shows, in words, for VoiceOver.
     var title: String { get }
 
@@ -55,6 +57,8 @@ public protocol Visualization: AnyObject {
     /// Everything to draw at `time`, in seconds on a steady clock, in a view of `size` points.
     func frame(at time: Double, viewSize size: CGSize) -> StageSnapshot
     var currentCamera: Camera { get }
+    /// Where the camera's on its way to, or is.
+    var settledCamera: Camera { get }
     /// How it's tilted and turned, or is on its way to be.
     var attitude: ViewAttitude { get }
     /// Tilts and turns the view about its middle, eased if it's `animated`.
