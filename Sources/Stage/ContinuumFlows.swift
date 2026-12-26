@@ -10,6 +10,69 @@ import MeepClient
 // tiles at their ends, and further out between hosts drawn as nodes; the endpoints outside Meep round the edge of the
 // mesh, grouped by domain, each with its rates, failures and rejections.
 
+/// What a line between pipelines or hosts stands for: one flow, or several added up.
+private struct FlowTraffic {
+    var observed = false
+    var rate: Double = 0
+    var count: Int64 = 0
+    /// How much of its rate fails or is turned away.
+    var trouble: Double = 0
+
+    init() {}
+
+    init(_ flow: MeshFlow) {
+        (observed, rate, count, trouble) = (flow.observed, flow.rate, flow.count, flow.failed + flow.rejected)
+    }
+
+    init(_ link: BoundaryLink) {
+        (observed, rate, count, trouble) = (link.observed, link.rate, link.count, link.failed + link.rejected)
+    }
+
+    static func += (a: inout FlowTraffic, b: FlowTraffic) {
+        a.observed = a.observed || b.observed
+        a.rate += b.rate
+        a.count += b.count
+        a.trouble += b.trouble
+    }
+}
+
+/// A flow's line to draw: where it runs, what it carries and how it looks.
+private struct FlowLine {
+    enum Path {
+        /// Bowing to the left of the way it runs, by this share of its length, so flows both ways don't lie on each other.
+        case curve(CGFloat)
+        /// Out of one tile's right side and into another's left, as wires are.
+        case cable
+    }
+
+    /// A stub: only this much of it, from its start or up to its end.
+    struct Stub {
+        var length: CGFloat
+        var atEnd: Bool
+    }
+
+    var id: String
+    var points: [CGPoint]
+    var traffic: FlowTraffic
+    var color: StageColor
+    var opacity: Float
+    /// Whether it arcs over the ground where the view is tilted, as flows between hosts do.
+    var rises = false
+
+    init(_ id: String, from a: CGPoint, to b: CGPoint, path: Path, stub: Stub? = nil, traffic: FlowTraffic, color: StageColor, opacity: Float, rises: Bool = false) {
+        self.id = id
+        self.traffic = traffic
+        self.color = color
+        self.opacity = opacity
+        self.rises = rises
+        points = switch path {
+        case .curve(let bend): ContinuumStage.curve(from: a, to: b, bend: bend)
+        case .cable: ContinuumStage.cable(from: a, to: b)
+        }
+        if let stub { points = ContinuumStage.cut(points, keeping: stub.length, atEnd: stub.atEnd) }
+    }
+}
+
 extension ContinuumStage {
     // MARK: Layout
 
@@ -120,7 +183,7 @@ extension ContinuumStage {
     public func showFlow(_ id: String) {
         var area = CGRect.null
         if id.hasPrefix("hosts:") {
-            for name in id.dropFirst("hosts:".count).split(separator: ">").map(String.init) {
+            for name in Self.hosts(ofFlow: id) {
                 if let frame = hostPlaces[name]?.frame { area = area.union(frame) }
             }
         } else if let flow = flowMap.flows.first(where: { $0.id == id }) {
@@ -151,7 +214,7 @@ extension ContinuumStage {
     // MARK: Drawing
 
     /// The Continuum's edge round the mesh, faint, clearer as the view draws back to the boundary.
-    func addContinuumRegion(opacity plate: Float, into snapshot: inout StageSnapshot) {
+    func addContinuumRegion(opacity plate: Float, sight: Sight, into snapshot: inout StageSnapshot) {
         guard !endpointPlaces.isEmpty, !meshBounds.isEmpty else { return }
         let look = theme.flows
         let strength = 0.3 + 0.5 * (1 - plate)
@@ -160,10 +223,10 @@ extension ContinuumStage {
             id: "continuum", frame: frame, cornerRadius: min(frame.width, frame.height) * 0.3,
             fill: look.region.with(alpha: 0.035 * strength), stroke: look.region.with(alpha: 0.55 * strength), strokeWidth: 1.2, isDashed: true
         ))
-        if plate < 0.95 {
-            let font = worldFont(look.groupFont)
+        let corner = CGPoint(x: frame.minX + frame.width * 0.12, y: frame.minY)
+        if plate < 0.95, let scale = sight.scale(at: corner) {
             snapshot.texts.append(StageText(
-                "The Continuum", at: CGPoint(x: frame.minX + frame.width * 0.12, y: frame.minY + 26 / camera.scale), font: font,
+                "The Continuum", at: CGPoint(x: corner.x, y: corner.y + 26 / scale), font: look.groupFont.drawn(at: scale),
                 color: theme.colors.detail.with(alpha: 0.8 * (1 - plate))
             ))
         }
@@ -171,45 +234,41 @@ extension ContinuumStage {
 
     /// Flows between pipelines while hosts are plates, and between hosts while they're nodes, crossfading between the
     /// two as hosts do.
-    func addFlows(plate: Float, tiles: Bool, screen: CGRect, elapsed: Double, into snapshot: inout StageSnapshot) {
+    func addFlows(plate: Float, sight: Sight, elapsed: Double, into snapshot: inout StageSnapshot) {
         let look = theme.flows
         if plate > 0.02 {
             for flow in flowMap.flows {
                 // One pipeline's Fetch asking its own Listen shows only once its tiles do.
-                if flow.isWithinPipeline && !tiles { continue }
+                if flow.isWithinPipeline, !(frame(of: flow.from.parent).map { showsTiles(in: $0, sight: sight) } ?? false) { continue }
                 guard let fromCentre = centre(of: flow.from), let toCentre = centre(of: flow.to),
-                      let a = anchor(flow.from, outgoing: true, toward: toCentre), let b = anchor(flow.to, outgoing: false, toward: fromCentre) else { continue }
+                      let a = anchor(flow.from, outgoing: true, toward: toCentre, sight: sight),
+                      let b = anchor(flow.to, outgoing: false, toward: fromCentre, sight: sight) else { continue }
                 let color = flow.observed ? look.observed : look.declared
                 // Between tiles, a cable: out of the Send's right side and into the Listen's left, as wires are.
-                let cable = tileFrame(flow.from) != nil && tileFrame(flow.to) != nil
+                let cable = tileFrame(flow.from, sight: sight) != nil && tileFrame(flow.to, sight: sight) != nil
                 addFlowLine(
-                    id: flow.id, from: a, to: b, bend: 0.16, observed: flow.observed, rate: flow.rate, count: flow.count,
-                    trouble: flow.failed + flow.rejected, color: color, opacity: plate, screen: screen, elapsed: elapsed, cable: cable, into: &snapshot
+                    FlowLine(flow.id, from: a, to: b, path: cable ? .cable : .curve(0.16), traffic: FlowTraffic(flow), color: color, opacity: plate, rises: flow.crossesHosts),
+                    sight: sight, elapsed: elapsed, into: &snapshot
                 )
             }
         }
         if plate < 0.98 {
             // Hosts as nodes: the flows between each pair, added up.
-            var pairs: [String: (from: String, to: String, rate: Double, count: Int64, trouble: Double, observed: Bool)] = [:]
+            var pairs: [String: FlowTraffic] = [:]
             for flow in flowMap.flows where flow.crossesHosts {
-                let id = "hosts:\(flow.from.host)>\(flow.to.host)"
-                var pair = pairs[id] ?? (flow.from.host, flow.to.host, 0, 0, 0, false)
-                pair.rate += flow.rate
-                pair.count += flow.count
-                pair.trouble += flow.failed + flow.rejected
-                pair.observed = pair.observed || flow.observed
-                pairs[id] = pair
+                pairs["hosts:\(flow.from.host)>\(flow.to.host)", default: FlowTraffic()] += FlowTraffic(flow)
             }
-            let radius = theme.continuum.nodeSize / 2 / camera.scale
-            for (id, pair) in pairs.sorted(by: { $0.key < $1.key }) {
-                guard let fromFrame = hostPlaces[pair.from]?.at(time), let toFrame = hostPlaces[pair.to]?.at(time) else { continue }
-                let a = CGPoint(x: fromFrame.midX, y: fromFrame.midY), b = CGPoint(x: toFrame.midX, y: toFrame.midY)
+            for (id, traffic) in pairs.sorted(by: { $0.key < $1.key }) {
+                let names = Self.hosts(ofFlow: id)
+                guard names.count == 2, let from = nodeFrame(names[0], sight: sight), let to = nodeFrame(names[1], sight: sight) else { continue }
+                let a = CGPoint(x: from.midX, y: from.midY), b = CGPoint(x: to.midX, y: to.midY)
                 let length = max(hypot(b.x - a.x, b.y - a.y), 1)
                 let ux = (b.x - a.x) / length, uy = (b.y - a.y) / length
                 addFlowLine(
-                    id: id, from: CGPoint(x: a.x + ux * radius, y: a.y + uy * radius), to: CGPoint(x: b.x - ux * radius, y: b.y - uy * radius),
-                    bend: 0.16, observed: pair.observed, rate: pair.rate, count: pair.count, trouble: pair.trouble,
-                    color: pair.observed ? look.observed : look.declared, opacity: 1 - plate, screen: screen, elapsed: elapsed, into: &snapshot
+                    FlowLine(
+                        id, from: CGPoint(x: a.x + ux * from.width / 2, y: a.y + uy * from.width / 2), to: CGPoint(x: b.x - ux * to.width / 2, y: b.y - uy * to.width / 2),
+                        path: .curve(0.16), traffic: traffic, color: traffic.observed ? look.observed : look.declared, opacity: 1 - plate, rises: true
+                    ), sight: sight, elapsed: elapsed, into: &snapshot
                 )
             }
         }
@@ -217,63 +276,57 @@ extension ContinuumStage {
 
     /// The boundary's endpoints round the edge, each with lines to the modules that talk to it, and its label, returned
     /// to be placed with the nodes' by importance.
-    func addBoundary(plate: Float, screen: CGRect, elapsed: Double, into snapshot: inout StageSnapshot) -> [NodeLabel] {
+    func addBoundary(plate: Float, sight: Sight, elapsed: Double, into snapshot: inout StageSnapshot) -> [NodeLabel] {
         drawnEndpoints = []
         let look = theme.flows
-        let scale = camera.scale
-        let radius = look.endpointSize / 2 / scale
         var labels: [NodeLabel] = []
         var drawnIDs: Set<String> = Set(drawnFlows.map(\.id))
         var groups: [String: [(CGPoint, Double)]] = [:]
         for endpoint in flowMap.boundary {
             guard let point = endpointPlaces[endpoint.id]?.at(time).origin else { continue }
+            let shownScale = sight.scale(at: point), scale = shownScale ?? camera.scale
+            let radius = look.endpointSize / 2 / scale
             let color = self.color(of: endpoint)
             // Lines to each module that talks to it: to its tile or district while hosts are plates, faint there so
             // flows between pipelines stand out, unless it's hovered; and added up for each host while they're nodes.
             let hoveredEndpoint = hovered == .endpoint(endpoint.id)
             if plate > 0.02 {
                 for link in endpoint.links {
-                    guard let moduleEnd = anchor(link.module, outgoing: link.direction == .outbound, toward: point) else { continue }
+                    guard let moduleEnd = anchor(link.module, outgoing: link.direction == .outbound, toward: point, sight: sight) else { continue }
                     let edge = toward(point, moduleEnd, by: radius)
                     let (a, b) = link.direction == .inbound ? (edge, moduleEnd) : (moduleEnd, edge)
                     // Among plates, a short stub at the module, pointing the way to its endpoint, so lines to the edge
                     // don't cross the mesh; whole while the endpoint or the line is hovered.
                     let whole = hoveredEndpoint || hovered == .flow(link.id)
+                    let stub = FlowLine.Stub(length: 120 / (sight.scale(at: moduleEnd) ?? camera.scale), atEnd: link.direction == .inbound)
                     addFlowLine(
-                        id: link.id, from: a, to: b, bend: 0.1, observed: link.observed, rate: link.rate, count: link.count,
-                        trouble: link.failed + link.rejected, color: color, opacity: plate * (whole ? 1 : 0.7), screen: screen, elapsed: elapsed,
-                        keep: whole ? nil : (120 / scale, link.direction == .inbound), into: &snapshot
+                        FlowLine(link.id, from: a, to: b, path: .curve(0.1), stub: whole ? nil : stub, traffic: FlowTraffic(link), color: color, opacity: plate * (whole ? 1 : 0.7)),
+                        sight: sight, elapsed: elapsed, into: &snapshot
                     )
                     drawnIDs.insert(link.id)
                 }
             }
             if plate < 0.98 {
-                var byHost: [String: (inbound: Bool, observed: Bool, rate: Double, count: Int64, trouble: Double)] = [:]
+                var byHost: [String: FlowTraffic] = [:]
                 for link in endpoint.links {
-                    let key = "\(link.module.host)|\(link.direction.rawValue)"
-                    var entry = byHost[key] ?? (link.direction == .inbound, false, 0, 0, 0)
-                    entry.observed = entry.observed || link.observed
-                    entry.rate += link.rate
-                    entry.count += link.count
-                    entry.trouble += link.failed + link.rejected
-                    byHost[key] = entry
+                    byHost["\(link.module.host)|\(link.direction.rawValue)", default: FlowTraffic()] += FlowTraffic(link)
                 }
-                let nodeRadius = theme.continuum.nodeSize / 2 / scale
-                for (key, entry) in byHost.sorted(by: { $0.key < $1.key }) {
-                    let hostName = String(key.split(separator: "|").first ?? "")
-                    guard let frame = hostPlaces[hostName]?.at(time) else { continue }
-                    let node = toward(CGPoint(x: frame.midX, y: frame.midY), point, by: nodeRadius)
+                for (key, traffic) in byHost.sorted(by: { $0.key < $1.key }) {
+                    let parts = key.split(separator: "|").map(String.init)
+                    guard parts.count == 2, let frame = nodeFrame(parts[0], sight: sight) else { continue }
+                    let node = toward(CGPoint(x: frame.midX, y: frame.midY), point, by: frame.width / 2)
                     let edge = toward(point, node, by: radius)
-                    let (a, b) = entry.inbound ? (edge, node) : (node, edge)
+                    let (a, b) = parts[1] == BoundaryLink.Direction.inbound.rawValue ? (edge, node) : (node, edge)
                     let id = "\(endpoint.id)|\(key)"
                     addFlowLine(
-                        id: id, from: a, to: b, bend: 0.1, observed: entry.observed, rate: entry.rate, count: entry.count, trouble: entry.trouble,
-                        color: color, opacity: (1 - plate) * 0.9, screen: screen, elapsed: elapsed, into: &snapshot
+                        FlowLine(id, from: a, to: b, path: .curve(0.1), traffic: traffic, color: color, opacity: (1 - plate) * 0.9),
+                        sight: sight, elapsed: elapsed, into: &snapshot
                     )
                     drawnIDs.insert(id)
                 }
             }
 
+            guard shownScale != nil else { continue }
             // The marker: a rounded square outside Meep, a disc for another Meep, dashed while only declared.
             let frame = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
             let hoveredHere = hovered == .endpoint(endpoint.id)
@@ -310,11 +363,10 @@ extension ContinuumStage {
                 area = CGRect(x: right ? point.x + radius + gap : point.x - radius - gap - widest, y: point.y - 15 / scale, width: widest, height: 34 / scale)
             }
             let texts = [
-                StageText(title, at: titleOrigin, font: worldFont(look.labelFont), color: endpoint.isDeclaredOnly ? theme.colors.detail : theme.colors.title, tile: tile),
-                StageText(line, at: lineOrigin, font: worldFont(look.detailFont), color: theme.colors.detail, tile: tile),
+                StageText(title, at: titleOrigin, font: look.labelFont.drawn(at: scale), color: endpoint.isDeclaredOnly ? theme.colors.detail : theme.colors.title, tile: tile),
+                StageText(line, at: lineOrigin, font: look.detailFont.drawn(at: scale), color: theme.colors.detail, tile: tile),
             ]
-            let labelArea = camera.viewRect(area, in: viewSize)
-            labels.append(NodeLabel(texts: texts, area: labelArea, node: camera.viewRect(frame, in: viewSize), importance: endpoint.traffic + (endpoint.kind == .otherMeep ? 0.5 : 0)))
+            labels.append(NodeLabel(texts: texts, area: sight.area(ofLabel: area, of: point), node: camera.viewRect(frame, in: viewSize), importance: endpoint.traffic + (endpoint.kind == .otherMeep ? 0.5 : 0)))
         }
 
         // A domain with several endpoints is named once, just inside them, where few labels are.
@@ -323,11 +375,12 @@ extension ContinuumStage {
             let x = members.reduce(0) { $0 + cos($1.1) }, y = members.reduce(0) { $0 + sin($1.1) }
             let angle = atan2(y, x)
             let out = CGPoint(x: ring.center.x + ring.rx * 0.84 * CGFloat(cos(angle)), y: ring.center.y + ring.ry * 0.84 * CGFloat(sin(angle)))
+            guard let scale = sight.scale(at: out) else { continue }
             let font = look.groupFont
             let width = TextShaper.shared.width(of: domain, font: font) / scale
             let origin = CGPoint(x: out.x - width / 2, y: out.y)
-            let text = StageText(domain, at: origin, font: worldFont(font), color: theme.colors.detail.with(alpha: 0.9), tile: "domain:\(domain)")
-            let area = camera.viewRect(CGRect(x: origin.x, y: origin.y - 13 / scale, width: width, height: 16 / scale), in: viewSize)
+            let text = StageText(domain, at: origin, font: font.drawn(at: scale), color: theme.colors.detail.with(alpha: 0.9), tile: "domain:\(domain)")
+            let area = sight.area(ofLabel: CGRect(x: origin.x, y: origin.y - 13 / scale, width: width, height: 16 / scale), of: out)
             labels.append(NodeLabel(texts: [text], area: area, node: .zero, importance: -1))
         }
         flowParticles = flowParticles.filter { drawnIDs.contains($0.key) }
@@ -359,30 +412,20 @@ extension ContinuumStage {
         return parts.joined(separator: "  ·  ")
     }
 
-    /// One flow's line, curving to its left so flows both ways don't lie on each other, with an arrowhead at its end
-    /// and, once seen, particles worked out in points on screen so they read at every zoom: one for each message while
-    /// it's slow, a stream for its rate above that (design, section 4).
-    func addFlowLine(
-        id: String, from a: CGPoint, to b: CGPoint, bend: CGFloat, observed: Bool, rate: Double, count: Int64, trouble: Double,
-        color: StageColor, opacity: Float, screen: CGRect, elapsed: Double, keep: (length: CGFloat, atEnd: Bool)? = nil,
-        cable: Bool = false, into snapshot: inout StageSnapshot
-    ) {
-        guard opacity > 0.01 else { return }
-        var points = cable ? Self.cable(from: a, to: b) : curve(from: a, to: b, bend: bend)
-        if let keep { points = Self.cut(points, keeping: keep.length, atEnd: keep.atEnd) }
-        let bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-        let scale = camera.scale
-        guard bounds.insetBy(dx: -20 / scale, dy: -20 / scale).intersects(screen) else { return }
+    /// One flow's line, with an arrowhead at its end and, once seen, particles worked out in points on screen so they read
+    /// at every zoom: one for each message while it's slow, a stream for its rate above that (design, section 4).
+    private func addFlowLine(_ line: FlowLine, sight: Sight, elapsed: Double, into snapshot: inout StageSnapshot) {
+        let (id, traffic, points) = (line.id, line.traffic, line.points)
+        guard line.opacity > 0.01 else { return }
         let look = theme.flows
         // Failing or turned away turns it toward red, by the share of what it carries.
-        let share = rate > 0 ? min(trouble / rate, 1) : trouble > 0 ? 1 : 0
-        var tint = color.mixed(with: theme.colors.error, by: Float(min(share * 1.5, 1)))
-        tint = tint.with(alpha: tint.w * opacity * (observed ? 0.8 : 0.65))
-        let hoveredHere = hovered == .flow(id)
-        let wire = StageWire(
-            id: "flow:\(id)", kind: observed ? .flow : .declared, points: points, color: tint, isHovered: hoveredHere,
-            width: observed ? look.width(for: rate) : look.width
-        )
+        let share = traffic.rate > 0 ? min(traffic.trouble / traffic.rate, 1) : traffic.trouble > 0 ? 1 : 0
+        var tint = line.color.mixed(with: theme.colors.error, by: Float(min(share * 1.5, 1)))
+        tint = tint.with(alpha: tint.w * line.opacity * (traffic.observed ? 0.8 : 0.65))
+        let width = traffic.observed ? look.width(for: traffic.rate) : look.width
+        var wire = StageWire(id: "flow:\(id)", kind: traffic.observed ? .flow : .declared, points: points, color: tint, isHovered: hovered == .flow(id), width: width)
+        if line.rises { wire.lift = theme.city.lift(length: wire.length, busy: traffic.observed ? look.busyness(for: traffic.rate) : 0) }
+        guard sight.sees(wire, within: 20) else { return }
         snapshot.wires.append(wire)
         drawnFlows.append((id, wire))
         // The arrowhead, a few points long, at the end.
@@ -390,33 +433,36 @@ extension ContinuumStage {
             let before = points[points.count - 3]
             let length = max(hypot(end.x - before.x, end.y - before.y), 0.0001)
             let ux = (end.x - before.x) / length, uy = (end.y - before.y) / length
-            let size = 7 / scale
+            let size = 7 / (sight.scale(at: end) ?? camera.scale)
             let left = CGPoint(x: end.x - ux * size - uy * size * 0.6, y: end.y - uy * size + ux * size * 0.6)
             let right = CGPoint(x: end.x - ux * size + uy * size * 0.6, y: end.y - uy * size - ux * size * 0.6)
-            snapshot.wires.append(StageWire(id: "arrow:\(id)", kind: .flow, points: [left, end, right], color: tint, width: observed ? look.width(for: rate) : look.width))
+            snapshot.wires.append(StageWire(id: "arrow:\(id)", kind: .flow, points: [left, end, right], color: tint, width: width))
         }
-        guard observed else { return }
-        let path = StageWire(id: wire.id, kind: .flow, points: points.map { camera.viewPoint($0, in: viewSize) }, color: tint)
+        guard traffic.observed else { return }
+        // Evenly spaced along it, so they're sized for its middle, tilted or not.
+        let scale = sight.scale(at: wire.point(at: wire.length / 2).point) ?? camera.scale
         var particles = flowParticles[id] ?? Flow()
-        particles.observe(count, rate: rate, at: time)
-        particles.advance(to: time, by: elapsed, rate: rate, length: path.length)
+        particles.observe(traffic.count, rate: traffic.rate, at: time)
+        particles.advance(to: time, by: elapsed, rate: traffic.rate, length: wire.length * scale)
         flowParticles[id] = particles
-        let dot = tint.mixed(with: theme.colors.highlight, by: theme.particles.lighten).with(alpha: min(1, opacity * 1.1))
-        if particles.showsRate, rate > 0 {
+        let dot = tint.mixed(with: theme.colors.highlight, by: theme.particles.lighten).with(alpha: min(1, line.opacity * 1.1))
+        if particles.showsRate, traffic.rate > 0 {
             snapshot.streams.append(ParticleStream(
-                path: wire, spacing: Flow.spacing(for: rate) / scale, phase: particles.phase / scale, color: dot, size: 1.5 / scale, style: .rate
+                path: wire, spacing: Flow.spacing(for: traffic.rate) / scale, phase: particles.phase / scale, color: dot, size: 1.5 / scale, style: .rate
             ))
         }
         for start in particles.travelling {
             let along = CGFloat(time - start) * Flow.messageSpeed / scale
             guard along <= wire.length else { continue }
             let spot = wire.point(at: along)
-            snapshot.particles.append(StageParticle(position: spot.point, direction: spot.direction, color: dot, size: 2.3 / scale, style: .message, owner: wire.id))
+            snapshot.particles.append(StageParticle(
+                position: spot.point, direction: spot.direction, color: dot, size: 2.3 / scale, style: .message, height: wire.height(at: along), owner: wire.id
+            ))
         }
     }
 
     /// Only `length` of a path, from its start, or up to its end.
-    static func cut(_ points: [CGPoint], keeping length: CGFloat, atEnd: Bool) -> [CGPoint] {
+    nonisolated static func cut(_ points: [CGPoint], keeping length: CGFloat, atEnd: Bool) -> [CGPoint] {
         let path = atEnd ? Array(points.reversed()) : points
         var kept = [path[0]]
         var left = length
@@ -434,7 +480,7 @@ extension ContinuumStage {
     }
 
     /// A cable from `a` to `b`: leaving rightward and arriving from the left, looping round when `b` is behind `a`.
-    static func cable(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
+    nonisolated static func cable(from a: CGPoint, to b: CGPoint) -> [CGPoint] {
         let dx = b.x - a.x, dy = b.y - a.y
         let reach = dx > 0 ? max(dx * 0.5, min(abs(dy) * 0.3, 600), 60) : max(abs(dy) * 0.6, -dx * 0.25, 160)
         let c1 = CGPoint(x: a.x + reach, y: a.y), c2 = CGPoint(x: b.x - reach, y: b.y)
@@ -449,14 +495,14 @@ extension ContinuumStage {
     }
 
     /// The frame of the tile or block a flow's end is drawn at, when its pipeline shows them.
-    func tileFrame(_ address: MeepAddress) -> CGRect? {
+    func tileFrame(_ address: MeepAddress, sight: Sight) -> CGRect? {
         guard let pipeline = address.pipeline, let key = address.module,
-              let district = districtPlaces["\(address.host)/\(pipeline)"]?.at(time), district.width * camera.scale > 50 else { return nil }
+              let district = districtPlaces["\(address.host)/\(pipeline)"]?.at(time), showsBlocks(in: district, sight: sight) else { return nil }
         return stages["\(address.host)/\(pipeline)"]?.tileFrames.first { $0.key == key }?.frame
     }
 
     /// A gentle curve from `a` to `b`, bowing to the left of the way it runs by `bend` of its length.
-    func curve(from a: CGPoint, to b: CGPoint, bend: CGFloat) -> [CGPoint] {
+    nonisolated static func curve(from a: CGPoint, to b: CGPoint, bend: CGFloat) -> [CGPoint] {
         let dx = b.x - a.x, dy = b.y - a.y
         let control = CGPoint(x: (a.x + b.x) / 2 + dy * bend, y: (a.y + b.y) / 2 - dx * bend)
         return (0...20).map { step -> CGPoint in
@@ -486,13 +532,10 @@ extension ContinuumStage {
 
     /// Where a flow meets a module: the side of its tile it faces (a Send's right, a Listen's left) while its blocks
     /// or tiles show; otherwise the edge of its district, or its host, toward the other end.
-    func anchor(_ address: MeepAddress, outgoing: Bool, toward other: CGPoint) -> CGPoint? {
+    func anchor(_ address: MeepAddress, outgoing: Bool, toward other: CGPoint, sight: Sight) -> CGPoint? {
         guard let hostFrame = hostPlaces[address.host]?.at(time) else { return nil }
         if let pipeline = address.pipeline, let district = districtPlaces["\(address.host)/\(pipeline)"]?.at(time) {
-            if let key = address.module, district.width * camera.scale > 50,
-               let tile = stages["\(address.host)/\(pipeline)"]?.tileFrames.first(where: { $0.key == key }) {
-                return CGPoint(x: outgoing ? tile.frame.maxX : tile.frame.minX, y: tile.frame.midY)
-            }
+            if let tile = tileFrame(address, sight: sight) { return CGPoint(x: outgoing ? tile.maxX : tile.minX, y: tile.midY) }
             return border(of: district, toward: other)
         }
         return border(of: hostFrame, toward: other)
@@ -511,28 +554,30 @@ extension ContinuumStage {
 
     // MARK: Pointer
 
-    /// The endpoint whose marker is under `point`, in view points.
-    func endpoint(at point: CGPoint) -> String? {
-        let world = camera.worldPoint(point, in: viewSize)
-        let slack = 3 / camera.scale
-        return drawnEndpoints.reversed().first { $0.frame.insetBy(dx: -slack, dy: -slack).contains(world) }?.id
+    /// The endpoint whose marker is at a point on the ground.
+    func endpoint(at ground: CGPoint, sight: Sight) -> String? {
+        let slack = 3 / (sight.scale(at: ground) ?? camera.scale)
+        return drawnEndpoints.reversed().first { $0.frame.insetBy(dx: -slack, dy: -slack).contains(ground) }?.id
     }
 
-    /// The flow whose line passes within a few points of `point`.
-    func flow(at point: CGPoint) -> String? {
-        let world = camera.worldPoint(point, in: viewSize)
+    /// The flow whose line passes within a few points of `point`, in view points.
+    func flow(at point: CGPoint, sight: Sight) -> String? {
         var best: (id: String, distance: CGFloat)?
         for (id, wire) in drawnFlows {
-            let distance = wire.distance(to: world) * camera.scale
+            let distance = sight.distance(from: point, to: wire)
             if distance < 5, distance < (best?.distance ?? .infinity) { best = (id, distance) }
         }
         return best?.id
     }
 
+    /// The names of the hosts a flow drawn between hosts joins, from its ID; empty for any other flow.
+    static func hosts(ofFlow id: String) -> [String] {
+        id.hasPrefix("hosts:") ? id.dropFirst("hosts:".count).split(separator: ">").map(String.init) : []
+    }
+
     /// What a flow drawn between hosts carries, added up, for hover cards and tools.
     public func hostFlow(_ id: String) -> (from: String, to: String, flows: [MeshFlow])? {
-        guard id.hasPrefix("hosts:") else { return nil }
-        let names = id.dropFirst("hosts:".count).split(separator: ">").map(String.init)
+        let names = Self.hosts(ofFlow: id)
         guard names.count == 2 else { return nil }
         return (names[0], names[1], flowMap.flows.filter { $0.from.host == names[0] && $0.to.host == names[1] })
     }

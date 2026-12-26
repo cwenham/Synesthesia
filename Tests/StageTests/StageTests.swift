@@ -292,6 +292,17 @@ struct GeometryTests {
         #expect(!shape.contains(CGPoint(x: right + 5, y: 0), size: size))
     }
 
+    /// The triangles' edges run to their corners, as they're drawn.
+    @Test func trianglesNarrowToTheirPoints() {
+        let size = CGSize(width: 60, height: 50)
+        for y in [-25, 25] as [CGFloat] {
+            #expect(TileShape.send.rightEdge(atY: y, size: size) == -30)
+            #expect(TileShape.receive.leftEdge(atY: y, size: size) == 30)
+        }
+        #expect(TileShape.send.rightEdge(atY: 12.5, size: size) == 0)
+        #expect(!TileShape.send.contains(CGPoint(x: 0, y: 20), size: size) && TileShape.send.contains(CGPoint(x: -25, y: 20), size: size))
+    }
+
     @Test func wiresLeaveAndArriveLevel() {
         let points = WireRouter.route(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 200, y: 80), through: [])
         #expect(points.first == CGPoint(x: 0, y: 0) && points.last == CGPoint(x: 200, y: 80))

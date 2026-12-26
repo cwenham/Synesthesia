@@ -111,6 +111,17 @@ In `Stage`, with nothing RealityKit-specific:
 - **A `city` section in `Theme`:** the base height and the queue's cap, the light, the ground's grid, how far the view fades into the background, and the curve of pitch against zoom that step 6 follows.
 - **Tests:** hits on tilted views, culling at the edges of the view, and detail chosen per district. They need no renderer.
 
+**Done 26 December 2026,** in `Stage`; nothing in the app tilts yet, so nothing looks different.
+
+- **Heights and the look** are in `Theme.city` (`CityLook`): 10 world units with nothing waiting, up to 130 at 100,000 messages, changing over a second. These are first guesses, to be tuned by eye once step 3 draws them. A ghost lies flat.
+- **Flows between hosts rise** by 8 to 24% of their length, higher the busier they are. Their particles say how high they are (`StageParticle.height`), and a stream's follow its path's `lift`. A flow is pointed at where its arc is seen, not on the ground beneath it.
+- **`Sight` answers for each place** whether it's seen and how large it is there. Everything drawn at a size on screen asks it: headers, nodes, endpoints, arrowheads, particles, labels. What stands just below the view and reaches up into it isn't culled.
+- **Hosts still turn into nodes all together,** by the scale at the middle of the view, so the mesh is drawn one way at a time. Tiles, blocks and what the hosts are asked for are chosen district by district.
+- **A line of sight meets a tile's side as well as its top,** and the nearest tile wins, even one standing in front of another pipeline's district.
+- **On a map (`Camera.isFlat`) lines of sight come straight down,** so heights change nothing the pointer finds in the Flat view. The City view would draw heights in perspective even when flat, so for step 6 its pitch should stop just short of 0, at 0.1° say, or the pointer would miss tall tiles near the view's edges.
+- **For step 5:** labels are placed as if they face the camera (`Sight.area(ofLabel:of:)`), but a tile's own label is still pointed at where it lies on the ground.
+- **Flat frames were compared with the old code's** in 27 views, from the boundary in to a module: the same regions, tiles, wires, texts and requests to the hosts. The pointer differs only at the corners beside a Send's or a Listen's point: `TileShape`'s edges were half as steep as the drawn triangle's, which is now put right.
+
 ### 3. `RealityStage`: tiles, plates and wires
 
 - **The reconciler** diffs tiles into buffers rather than entities. It knows a tile by its pipeline and its key: `StageTile.id` is only the module's key, which every pipeline's `m1` shares, so the snapshot has to say which pipeline each tile is in. It rebuilds a shape's mesh only when tiles come or go, and otherwise rewrites the channels that changed. A test runs a pipeline through a `SimulatedHost` and counts mesh rebuilds and buffer rewrites. A still pipeline changes nothing after its first frame.

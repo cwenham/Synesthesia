@@ -1103,7 +1103,7 @@ public enum ContinuumTools {
             [.rounded(r.minX, places: 0), .rounded(r.minY, places: 0), .rounded(r.width, places: 0), .rounded(r.height, places: 0)]
         }
         let tiles: [JSONValue] = snapshot.tiles.map { tile in
-            let shown = camera.viewRect(tile.frame, in: size)
+            let shown = camera.viewRect(tile.frame, standing: tile.height, in: size)
             var entry: [String: JSONValue] = [
                 "address": .string(pipeline.address.module(tile.id).description),
                 "shape": .string(String(describing: tile.shape)),
@@ -1191,7 +1191,7 @@ public enum ContinuumTools {
                     guard drawn.intersects(screen) else { return nil }
                     return [
                         "address": .string(pipeline.address.description), "frame": rect(drawn),
-                        "drawnAs": .string(camera.scale >= canvas.theme.continuum.tilesFrom ? "tiles" : "district"),
+                        "drawnAs": .string(canvas.showsTiles(pipeline) ? "tiles" : "district"),
                         "detailAskedFor": .string(String(describing: pipeline.detail)),
                         "line": .string(PipelineSummaryLine(pipeline, current: host.isReachable && pipeline.state.isLive, standing: canvas.standing(of: pipeline)).line),
                     ]

@@ -71,12 +71,16 @@ public struct StageTile: Sendable, Equatable {
     public var isDenying: Bool
     /// A copy that `Distribute` made of another module: drawn as its original is, with a dashed edge.
     public var isCopy: Bool
+    /// How tall it stands where it's seen at a tilt, in world units: taller the more messages wait at it
+    /// (``CityLook/height(queued:)``). The flat view draws every tile with the theme's depth.
+    public var height: CGFloat
 
     public init(
         id: String, shape: TileShape, frame: CGRect, color: StageColor, flash: Float = 0, isHovered: Bool = false,
         isSelected: Bool = false, isDimmed: Bool = false, isGhost: Bool = false, isGated: Bool = false, isDenying: Bool = false,
-        isCopy: Bool = false
+        isCopy: Bool = false, height: CGFloat = 0
     ) {
+        self.height = height
         self.isCopy = isCopy
         self.isGated = isGated
         self.isDenying = isDenying
@@ -117,6 +121,9 @@ public struct StageWire: Sendable, Equatable {
     public var width: Float?
     /// What keeps it apart from the wires it crosses, if anything.
     public var casing: Casing?
+    /// How high its middle rises where it's seen at a tilt, in world units: a flow between hosts arcs over the ground. The
+    /// flat view draws it on the ground.
+    public var lift: CGFloat = 0
 
     /// An edge either side of a wire in the colour of what's behind it, so it reads as passing over what it crosses.
     public struct Casing: Sendable, Equatable {
@@ -159,7 +166,14 @@ public struct StageWire: Sendable, Equatable {
         return (CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), direction)
     }
 
-    /// The distance from `point` to the nearest part of the wire.
+    /// How high the wire is `distance` along it.
+    public func height(at distance: CGFloat) -> CGFloat {
+        guard lift != 0, length > 0 else { return 0 }
+        let t = min(max(distance / length, 0), 1)
+        return lift * 4 * t * (1 - t)
+    }
+
+    /// The distance from `point` to the nearest part of the wire, as it lies on the ground.
     public func distance(to point: CGPoint) -> CGFloat {
         var best = CGFloat.infinity
         for (a, b) in zip(points, points.dropFirst()) {
@@ -223,13 +237,16 @@ public struct StageParticle: Sendable, Equatable {
     public var color: StageColor
     public var size: CGFloat
     public var style: ParticleStyle
+    /// How high it is, as when it's on a wire that rises.
+    public var height: CGFloat
     /// What it belongs to: a wire's or flow's id, such as `m1>m2` or `m3.dropped`, or `m3.queued`.
     public var owner: String
 
     public init(
         position: CGPoint, direction: CGVector = CGVector(dx: 1, dy: 0), color: StageColor, size: CGFloat, style: ParticleStyle,
-        owner: String = ""
+        height: CGFloat = 0, owner: String = ""
     ) {
+        self.height = height
         self.position = position
         self.direction = direction
         self.color = color
@@ -252,6 +269,11 @@ public struct StageFont: Sendable, Hashable, Codable {
         self.size = size
         self.weight = weight
         self.monospacedDigits = monospacedDigits
+    }
+
+    /// Sized in world units to be as large on screen as its size in points, where a world unit takes `scale` of them.
+    func drawn(at scale: CGFloat) -> StageFont {
+        StageFont(size: size / scale, weight: weight, monospacedDigits: monospacedDigits)
     }
 }
 

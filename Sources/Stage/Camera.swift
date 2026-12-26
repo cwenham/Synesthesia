@@ -57,6 +57,11 @@ public struct Camera: Sendable, Equatable {
         return Projection(self, in: size).viewPoint(world)
     }
 
+    /// Where a point `height` above the ground is seen. On a map, which has no perspective, that's where the ground is.
+    public func viewPoint(_ world: CGPoint, height: CGFloat, in size: CGSize) -> CGPoint {
+        isFlat ? viewPoint(world, in: size) : Projection(self, in: size).viewPoint(world, height: height)
+    }
+
     /// The ground seen at a point of the view. Above the horizon there's none, so it's the ground as far off as the camera
     /// sees that way; ``ray(through:in:)`` tells the two apart.
     public func worldPoint(_ view: CGPoint, in size: CGSize) -> CGPoint {
@@ -73,22 +78,48 @@ public struct Camera: Sendable, Equatable {
         return Projection(self, in: size).viewRect(world)
     }
 
+    /// The box in the view that something standing on a rect of the ground is seen within, `height` tall.
+    public func viewRect(_ world: CGRect, standing height: CGFloat, in size: CGSize) -> CGRect {
+        guard !isFlat, height > 0 else { return viewRect(world, in: size) }
+        let projection = Projection(self, in: size)
+        return projection.viewRect(world).union(projection.viewRect(world, height: height))
+    }
+
     /// How many view points a world unit takes at a point on the ground: more nearer the camera, less further off, and 0
     /// behind it. It's the size of something facing the camera there; lying on tilted ground, it's shorter up the view.
     public func scale(at world: CGPoint, in size: CGSize) -> CGFloat {
         isFlat ? scale : Projection(self, in: size).scale(at: world)
     }
 
-    /// The line of sight through a point of the view, for finding what it meets first.
+    /// The line of sight through a point of the view, for finding what it meets first. On a map it comes straight down, so
+    /// how tall something is makes no difference to where it's pointed at.
     public func ray(through view: CGPoint, in size: CGSize) -> StageRay {
-        Projection(self, in: size).ray(through: view)
+        isFlat ? StageRay(straightDownAt: worldPoint(view, in: size)) : Projection(self, in: size).ray(through: view)
     }
 
-    /// The ground the view can see, as far as the camera sees.
-    public func visibleGround(in size: CGSize) -> VisibleGround {
-        VisibleGround(corners: [
+    /// The point of the view that a line of sight goes through: the other way about.
+    func viewPoint(along ray: StageRay, in size: CGSize) -> CGPoint {
+        // Any point on it is seen there; this one is ahead of the camera whichever way it looks.
+        let distance = ray.origin.z
+        return viewPoint(ray.ground(under: distance), height: CGFloat(ray.origin.z + ray.direction.z * distance), in: size)
+    }
+
+    /// The ground the view can see, as far as the camera sees, and with it the ground just out of sight below the view that
+    /// something `height` tall would be seen standing on.
+    public func visibleGround(in size: CGSize, standing height: CGFloat = 0) -> VisibleGround {
+        var corners = [
             CGPoint(x: 0, y: 0), CGPoint(x: size.width, y: 0), CGPoint(x: size.width, y: size.height), CGPoint(x: 0, y: size.height),
-        ].map { worldPoint($0, in: size) })
+        ].map { worldPoint($0, in: size) }
+        // Only once it's tilted enough that the bottom of the view looks away from the camera's foot too: before that, what
+        // stands there leans out of the view.
+        if height > 0, pitch > fieldOfView / 2 {
+            let nearest = [size.width, 0].map { x -> CGPoint in
+                let ray = ray(through: CGPoint(x: x, y: size.height), in: size)
+                return ray.point(atHeight: Double(height)) ?? ray.foot
+            }
+            corners.insert(contentsOf: nearest, at: 3)
+        }
+        return VisibleGround(corners: corners)
     }
 
     // MARK: Moving it
@@ -157,17 +188,44 @@ public struct StageRay: Sendable, Equatable {
     /// Which way it goes, one unit long.
     public let direction: SIMD3<Double>
 
+    init(origin: SIMD3<Double>, direction: SIMD3<Double>) {
+        self.origin = origin
+        self.direction = direction
+    }
+
+    /// Straight down onto a point of the ground, from higher than anything stands.
+    init(straightDownAt ground: CGPoint) {
+        self.init(origin: SIMD3(Double(ground.x), Double(ground.y), 1e6), direction: SIMD3(0, 0, -1))
+    }
+
+    /// The ground beneath the camera.
+    var foot: CGPoint { CGPoint(x: origin.x, y: origin.y) }
+
     /// Where it meets the level `height` above the ground, ahead of the camera; nil if it never does, as above the horizon.
     public func point(atHeight height: Double = 0) -> CGPoint? {
         guard direction.z != 0 else { return nil }
         let distance = (height - origin.z) / direction.z
         guard distance > 0 else { return nil }
-        let met = origin + direction * distance
-        return CGPoint(x: met.x, y: met.y)
+        return ground(under: distance)
+    }
+
+    /// The ground under the point `distance` along it.
+    func ground(under distance: Double) -> CGPoint {
+        CGPoint(x: origin.x + direction.x * distance, y: origin.y + direction.y * distance)
+    }
+
+    /// How far along it is between the ground and the level `height` above it, ahead of the camera: from where it comes in to
+    /// where it goes out. Nil if it's never there.
+    func reach(upTo height: Double) -> ClosedRange<Double>? {
+        guard direction.z != 0 else { return origin.z >= 0 && origin.z <= height ? 0...1e6 : nil }
+        let ground = -origin.z / direction.z, top = (height - origin.z) / direction.z
+        guard max(ground, top) >= 0 else { return nil }
+        return max(min(ground, top), 0)...max(ground, top)
     }
 }
 
-/// The ground a view can see: four corners, in the order of the view's from its top left, clockwise as it's seen.
+/// The ground a view can see: its corners, in the order of the view's from its top left, clockwise as it's seen. There are
+/// four, or six when it takes in what stands just below the view.
 public struct VisibleGround: Sendable, Equatable {
     public let corners: [CGPoint]
     /// The box round it.
@@ -234,14 +292,14 @@ private struct Projection {
         CGPoint(x: camera.center.x + across * turn.cos + ahead * turn.sin, y: camera.center.y + across * turn.sin - ahead * turn.cos)
     }
 
-    private func depth(ahead: CGFloat) -> CGFloat { distance + ahead * tilt.sin }
+    private func depth(ahead: CGFloat, height: CGFloat = 0) -> CGFloat { distance + ahead * tilt.sin - height * tilt.cos }
 
-    private func seen(_ point: (across: CGFloat, ahead: CGFloat)) -> CGPoint {
-        let near = max(depth(ahead: point.ahead), distance * Camera.nearLimit)
-        return CGPoint(x: size.width / 2 + focal * point.across / near, y: size.height / 2 - focal * point.ahead * tilt.cos / near)
+    private func seen(_ point: (across: CGFloat, ahead: CGFloat), height: CGFloat = 0) -> CGPoint {
+        let near = max(depth(ahead: point.ahead, height: height), distance * Camera.nearLimit)
+        return CGPoint(x: size.width / 2 + focal * point.across / near, y: size.height / 2 - focal * (point.ahead * tilt.cos + height * tilt.sin) / near)
     }
 
-    func viewPoint(_ world: CGPoint) -> CGPoint { seen(ground(world)) }
+    func viewPoint(_ world: CGPoint, height: CGFloat = 0) -> CGPoint { seen(ground(world), height: height) }
 
     func scale(at world: CGPoint) -> CGFloat {
         let depth = depth(ahead: ground(world).ahead)
@@ -262,19 +320,19 @@ private struct Projection {
         size.height / 2 - focal * (multiple - 1) * tilt.cos / (tilt.sin * multiple)
     }
 
-    func viewRect(_ rect: CGRect) -> CGRect {
+    func viewRect(_ rect: CGRect, height: CGFloat = 0) -> CGRect {
         guard !rect.isNull else { return .null }
         let corners = rect.corners.map(ground)
         let near = distance * Camera.nearLimit
         var seen: [CGPoint] = []
         for (index, a) in corners.enumerated() {
             let b = corners[(index + 1) % corners.count]
-            let (depthA, depthB) = (depth(ahead: a.ahead), depth(ahead: b.ahead))
-            if depthA >= near { seen.append(self.seen(a)) }
+            let (depthA, depthB) = (depth(ahead: a.ahead, height: height), depth(ahead: b.ahead, height: height))
+            if depthA >= near { seen.append(self.seen(a, height: height)) }
             // An edge that goes behind the camera is cut where it does.
             if (depthA >= near) != (depthB >= near) {
                 let t = (near - depthA) / (depthB - depthA)
-                seen.append(self.seen((a.across + (b.across - a.across) * t, a.ahead + (b.ahead - a.ahead) * t)))
+                seen.append(self.seen((a.across + (b.across - a.across) * t, a.ahead + (b.ahead - a.ahead) * t), height: height))
             }
         }
         return CGRect(around: seen)
@@ -329,6 +387,10 @@ extension Easing where Value == Camera {
     }
 }
 
+extension Easing where Value == CGFloat {
+    public func value(at time: Double) -> CGFloat { from + (to - from) * CGFloat(progress(at: time)) }
+}
+
 extension Easing where Value == CGRect {
     public func value(at time: Double) -> CGRect {
         let p = CGFloat(progress(at: time))
@@ -337,4 +399,21 @@ extension Easing where Value == CGRect {
             width: from.width + (to.width - from.width) * p, height: from.height + (to.height - from.height) * p
         )
     }
+}
+
+/// A length that eases to each new value from where it is now, so one that changes every second moves smoothly.
+struct EasedLength {
+    private var easing: Easing<CGFloat>?
+
+    /// Goes to `length` at once if it has never been given one, since there's nothing to come from.
+    mutating func ease(to length: CGFloat, at time: Double, over seconds: Double) {
+        guard let easing else {
+            self.easing = Easing(from: length, to: length, start: time, duration: 0)
+            return
+        }
+        guard easing.to != length else { return }
+        self.easing = Easing(from: easing.value(at: time), to: length, start: time, duration: seconds)
+    }
+
+    func value(at time: Double) -> CGFloat { easing?.value(at: time) ?? 0 }
 }
