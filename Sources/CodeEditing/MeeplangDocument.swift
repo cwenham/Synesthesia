@@ -127,6 +127,8 @@ public final class MeeplangDocument {
     public private(set) var modulesByLine: [Int: [String]] = [:]
 
     @ObservationIgnored private let canonicalPath: String
+    /// The base the language server has, or is being given: changed only in the service's queue, so it's in step with
+    /// what has been sent.
     @ObservationIgnored private var lastBase: (version: Int, text: String)?
     @ObservationIgnored private var tokensTask: Task<Void, Never>?
     @ObservationIgnored private var baseTask: Task<Void, Never>?
@@ -516,13 +518,10 @@ public final class MeeplangDocument {
     }
 
     private func takeBase(of pipeline: MeepPipeline, on host: MeepHost) async {
-        let uri = uri
         let name = pipeline.name
         guard pipeline.state.isLoaded else {
             // Stopped: keys stay as they are, and new ones carry on from them.
-            guard lastBase != nil else { return }
-            lastBase = nil
-            _ = try? await service.perform { try await $0.setBase(uri, pipeline: name, graph: nil, text: nil) }
+            _ = try? await giveBase(nil, text: nil, of: name)
             return
         }
         guard let link = host.link else { return }
@@ -539,14 +538,31 @@ public final class MeeplangDocument {
             default:
                 break
             }
-            if lastBase?.version == graph.version, lastBase?.text == source.text { return }
-            let answer = try await service.perform { try await $0.setBase(uri, pipeline: name, graph: graph, text: source.text) }
-            lastBase = (graph.version, source.text)
+            let answer = try await giveBase(graph, text: source.text, of: name)
             baseProblem = nil
             if let answer { take(answer) }
         } catch is CancellationError {
         } catch {
             baseProblem = "The keys may not be the daemon's: \(error.localizedDescription)"
+        }
+    }
+
+    /// Gives the language server a base, or takes it away with a nil graph, unless it has that one already. That's
+    /// decided when its turn comes in the service's queue: a request cancelled after it joined the queue is still
+    /// sent, so before then the one after it can't tell what the server will have.
+    private func giveBase(_ graph: PipelineGraph?, text: String?, of name: String) async throws -> GraphAnswer? {
+        let uri = uri
+        return try await service.perform { [self] server in
+            let base = graph.flatMap { graph in text.map { (version: graph.version, text: $0) } }
+            guard base?.version != lastBase?.version || base?.text != lastBase?.text else { return nil }
+            let before = lastBase
+            lastBase = base
+            do {
+                return try await server.setBase(uri, pipeline: name, graph: graph, text: text)
+            } catch {
+                lastBase = before
+                throw error
+            }
         }
     }
 

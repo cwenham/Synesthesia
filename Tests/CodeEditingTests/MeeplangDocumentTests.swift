@@ -32,6 +32,22 @@ actor FakeLanguageServer {
 
     func makeStaleOnce() { staleOnce = true }
 
+    /// The methods whose messages wait, unanswered, until they're released, as from a slow server.
+    private var held: Set<String> = []
+    private var holding: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func hold(_ methods: String...) { held.formUnion(methods) }
+
+    func release(_ method: String) {
+        held.remove(method)
+        holding.removeValue(forKey: method)?.resume()
+    }
+
+    /// The versions of the graphs given as bases, in order, with nil where one was taken away.
+    func baseVersions() -> [Int?] {
+        received.filter { $0.method == "meep/setBase" }.map { ($0.params["graph"] as? [String: Any])?["version"] as? Int }
+    }
+
     init(_ stream: MemoryStream) { self.stream = stream }
 
     static func start() async throws -> (MeepLanguageServer, FakeLanguageServer) {
@@ -63,6 +79,7 @@ actor FakeLanguageServer {
         let method = message["method"] as! String
         let params = message["params"] as? [String: Any] ?? [:]
         received.append(Received(method: method, json: (try? JSONSerialization.data(withJSONObject: params)) ?? Data()))
+        if held.contains(method) { await withCheckedContinuation { holding[method] = $0 } }
         let uri = (params["textDocument"] as? [String: Any])?["uri"] as? String ?? ""
         var result: Any = NSNull()
         switch method {
@@ -363,7 +380,9 @@ struct MeeplangDocumentTests {
         var reloaded = spec(text: "Interval 1s\nWriteLine x", path: path)
         reloaded.modules = [.init("Interval", .source, rate: 2), .init("WriteLine", .step, from: [0])]
         await simulated.reload("test", as: reloaded)
-        #expect(await eventually { await fake.received.filter { $0.method == "meep/setBase" }.count == 2 })
+        #expect(await eventually { await fake.baseVersions().count == 2 })
+        // Each once: not the first again, as for a document that asked twice while it opened.
+        #expect(await fake.baseVersions() == [1, 2])
         // The simulated daemon keys modules m1 and m2 either way, so nothing is renamed; a fake base with other keys is.
         _ = try await service.perform { server in
             try await server.setBase(document.uri, pipeline: "test", graph: PipelineGraph(
@@ -376,6 +395,46 @@ struct MeeplangDocumentTests {
         }.map { document.take($0) }
         #expect(document.renaming?.keys == ["m2": "m4"])
         #expect(document.modulesByLine[1] == ["m4"])
+    }
+
+    @Test(.simulatedHosts) func aBaseAskedForWhileTheDocumentOpensIsGivenOnce() async throws {
+        let (_, host, session, _, _) = try await runningPipeline(text: "Interval 1s\nWriteLine x")
+        defer { session.stop() }
+        let (service, fake) = try await service()
+        // Opening waits on the server for its graph, long enough for the base to be read and join the queue behind it.
+        // Then the server is slow to take it, long enough for the base asked for once it had opened to be read too.
+        await fake.hold("meep/graph", "meep/setBase")
+        let document = try await MeeplangDocument.open(try #require(host.pipeline("test")), host: host, service: service)
+        #expect(await eventually { await fake.methods().contains("meep/graph") })
+        try await Task.sleep(for: .milliseconds(200))
+        await fake.release("meep/graph")
+        #expect(await eventually { await fake.baseVersions() == [1] })
+        try await Task.sleep(for: .milliseconds(200))
+        await fake.release("meep/setBase")
+        // Long enough for a second to be sent, if it's going to be.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await fake.baseVersions() == [1])
+        document.close()
+    }
+
+    @Test(.simulatedHosts) func aPipelineThatStopsWhileItsBaseIsGivenHasItTakenAway() async throws {
+        let (_, host, session, simulated, path) = try await runningPipeline(text: "Interval 1s\nWriteLine x")
+        defer { session.stop() }
+        let (service, fake) = try await service()
+        await fake.hold("meep/setBase")
+        let pipeline = try #require(host.pipeline("test"))
+        let document = try await MeeplangDocument.open(pipeline, host: host, service: service)
+        #expect(await eventually { await fake.baseVersions() == [1] })
+        var stopped = spec(text: "Interval 1s\nWriteLine x", path: path)
+        stopped.state = .stopped
+        await simulated.reload("test", as: stopped)
+        #expect(await eventually { !pipeline.state.isLoaded })
+        // Long enough for the document to notice while the server is still busy with the base.
+        try await Task.sleep(for: .milliseconds(100))
+        await fake.release("meep/setBase")
+        // The stop comes as a reload does, so the graph it stopped with may be given first.
+        #expect(await eventually { await fake.baseVersions().last == .some(nil) })
+        document.close()
     }
 
     @Test(.simulatedHosts) func savingARunningPipelineWaitsForItsReload() async throws {
