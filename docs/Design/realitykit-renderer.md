@@ -1,0 +1,233 @@
+# A RealityKit renderer for the stage
+
+Written 27 November 2026. A plan for the second renderer that [architecture-round-1.md](architecture-round-1.md) foresaw in section 7: "the city-builder view … would be a second renderer of the same stage, in RealityKit, without touching layout or data." It replaces nothing yet. The Metal canvas stays, and the person switches between the two. Your answers to its questions (R1 to R7, at the end) are folded into the steps as of 4 December 2026, and so are step 0's results ([realitykit-spike.md](realitykit-spike.md)). On 26 December 2026 it was checked against the month's work on `main`, and steps 1 to 3 gained what that added.
+
+## Where things stand
+
+The canvas is 2D, with a 2.5D look:
+
+- **`Camera`** (`Stage`) is a centre and a scale, with no tilt or perspective.
+- **The shaders** put everything at z = 0, with no depth buffer. A tile's depth is its face drawn again, a little lower each time, in the fragment shader (`sdBody`).
+- **`StageSnapshot`** holds `CGPoint`s and `CGRect`s, with no height and no model.
+- **The camera's scale is the only zoom.** Hit-testing, label placement, culling (`screen`), level of detail (`plateness`, `tilesShown`, `shownAs`) and widths in points all use `camera.scale`, `viewPoint` and `worldPoint`. There are about 70 uses, mostly in `ContinuumStage`, `ContinuumFlows` and `PipelineStage`.
+
+The stage is already independent of the renderer, which is what makes this plan possible. The work is mostly in two places: making `Camera` and the snapshot 3D-aware, and building a retained RealityKit scene from a snapshot that's rebuilt every frame.
+
+## What this Mac allows
+
+The design keeps to macOS 15 with no macOS 26 features, and this Mac runs 15.8. I checked the macOS 26.2 SDK's interfaces for what RealityKit offers at macOS 15:
+
+| Needed for | API | macOS 15? | visionOS? |
+|---|---|---|---|
+| The view | `RealityView` | yes | yes |
+| Particles and wires written by the GPU | `LowLevelMesh` with `replace(bufferIndex:using:)` from a command buffer | yes | yes |
+| The glyph atlas as a texture | `LowLevelTexture` | yes | yes |
+| Distance-field text, glowing particles | `ShaderGraphMaterial` | yes | yes |
+| Metal surface shaders | `CustomMaterial` | yes | **no** |
+| Pictures without a window (tests, `capture_view`) | `RealityRenderer` | yes | yes |
+| Thousands of tiles in one draw | `MeshInstancesComponent` | **no, macOS 26** | 26 |
+| Extruded tile shapes | `MeshResource(extruding: Path)` | yes, but it takes SwiftUI's `Path` | yes |
+| SwiftUI views attached to entities | `RealityView` attachments | **not on macOS** | yes |
+
+What follows from that:
+
+- **Materials are `CustomMaterial`s (R1),** with Metal surface shaders that share their distance-field code with `MetalStage`'s: the tiles' outlines, the glyphs and the particles' styles are written once for both renderers. This rules out visionOS until it's ported to Shader Graph, which can wait, since visionOS isn't to be built until a newer version comes out (R4). Surface shaders are compiled at run time, as the Metal stage's are, so `build-app.sh` needs no Metal step. RealityKit's header isn't on the system, so a prelude of our own declares the `[[visible]]` functions of RealityKit's surface-shader API that we use. Step 0 proved this works. It depends on RealityKit's internal names staying the same, so a test guards it (step 3). The fallback is building a `.metallib`, which needs Xcode's Metal Toolchain component, not installed on this Mac.
+- **Tiles are meshes the renderer builds itself** (`MeshDescriptor`) from each `TileShape`'s outline, rather than `MeshResource(extruding:)`, which would bring SwiftUI into a core target.
+- **Without instancing, tiles of one shape are merged into one `LowLevelMesh`.** Step 0 measured about 4 µs of CPU for each entity every frame, even standing still, so 2,000 tile entities used the whole 8.3 ms budget, while the same tiles merged took 0.6 ms.
+- **Labels are drawn in the scene from the glyph atlas,** not as attached SwiftUI views.
+
+## The shape of it
+
+```
+ContinuumStage ──frame(at:viewSize:)──▶ StageSnapshot ──▶ StageRenderer (Metal, flat)
+                                             │
+                                             └──────────▶ RealityStage.Reconciler ──▶ entities under one root
+                                                          (by id: add, update, remove)
+```
+
+- **A new target, `RealityStage`,** depends on `Stage` and on `MetalStage`, for the shader code and glyph atlas they share. It imports RealityKit and Metal, but not SwiftUI, AppKit or UIKit, like `MetalStage`. It owns a root `Entity`, and whatever shows it (a `RealityView` on the Mac or iPad, or a `RealityRenderer` in tests) adds that root to its scene.
+- **The snapshot stays the interface.** `ContinuumStage` doesn't know which renderer is drawing.
+- **RealityKit keeps its scene; the snapshot is rebuilt every frame.** A reconciler matches the two by id: tiles, regions and wires already have ids, and text gets them. It changes only what differs: transforms when something moves, materials when a colour or flash changes, and nothing at all for a still pipeline. Particles are the exception (see step 4).
+- **Ground mapping:** the stage's world x becomes RealityKit's x, the stage's y becomes z, and height is y. The root's scale converts world units to metres (step 3).
+
+## Order of work
+
+Each step ends with something that runs, with tests, as the design's steps do.
+
+### 0. Spike (thrown away afterwards)
+
+A scratch target on its own branch, to answer what the plan can't settle on paper:
+
+- **Particles:** 50,000 particles in a `LowLevelMesh`, written by a compute kernel compiled at run time, at 120 Hz in a `RealityView`.
+- **`CustomMaterial` from source (R1):** whether a surface shader compiled at run time, as the Metal stage's are, can include RealityKit's header, or whether `scripts/build-app.sh` has to build a `.metallib` with `xcrun metal`. And whether a surface shader can read the extra channels of a `LowLevelMesh`'s vertices, which steps 3 and 4 use to carry each tile's and particle's look.
+- **Text:** a `CustomMaterial` whose surface shader samples the existing glyph atlas, as a `LowLevelTexture`, and thresholds its distance field with `glyph_fragment`'s code.
+- **Tiles:** 2,000 tile entities against the same tiles merged into one mesh for each shape. Frame time and memory for each.
+- **Offscreen pictures:** a `RealityRenderer` frame into a texture and out as a PNG.
+- **Input:** whether a `RealityView` on the Mac can sit under the existing mouse, trackpad and drag handling (an `NSView` laid over it, or a view that wraps it), or whether `ARView` in its non-AR mode is needed on the Mac.
+- **Drawing both sides of a flip:** a `RealityRenderer` drawing into a texture at 120 Hz while the `RealityView` draws too (see "Room for other visualisations").
+
+**Result:** a short note on each, and the plan amended to suit.
+
+**Done 4 December 2026,** on an Intel iMac Pro (Vega 56, 60 Hz displays), so 120 Hz was judged by frame cost against 8.3 ms rather than seen:
+
+- **`CustomMaterial` from source:** yes, with our own prelude in place of RealityKit's header. Surface shaders can read a `LowLevelMesh`'s `uv2` to `uv7` as `float4`s.
+- **Particles:** 50,000 moved by a kernel in 0.07 ms of GPU time. A whole frame at 1080p took 2.4 ms offscreen. The window held 60 Hz except at full 5K size.
+- **Text:** sharp at every zoom and tilt tried, with edges sized by `fwidth`. Flat text at a grazing angle can't be read, which bears out step 5's labels that turn to the camera.
+- **Tiles:** merge them. Entities cost too much CPU (above).
+- **Offscreen pictures:** yes, through `RealityRenderer`.
+- **Input:** an `NSView` laid over the `RealityView` gets every event. `ARView` isn't needed.
+- **Both sides of a flip:** no. A `RealityView` and a `RealityRenderer` drawing at once fell to 34 and 25 frames a second, far worse than their costs added together.
+
+What follows from these is folded into the steps below.
+
+### 1. A camera that can tilt
+
+In `Stage`, with nothing RealityKit-specific:
+
+- **`Camera` gains `pitch`, `heading` and `fieldOfView`.** `center` stays the ground point at the middle of the view. `scale` stays "points per world unit", now measured at that centre, so the camera's distance follows from the scale and the view's height.
+- **`viewPoint` projects, and `worldPoint` casts a ray onto the ground.** At pitch 0 a perspective view of a flat plane is a plain scale and offset, so every caller gets exactly what it gets now. Tests check that against today's arithmetic, to the last point.
+- **New:** `visibleGround(in:)`, the ground the view can see, as a quadrilateral and its bounding rect, with a far limit; `scale(at:)`, the scale at a world point; and `ray(through:)`.
+- **`viewRect`, `panned` and `zoomed` work when tilted too.** `viewRect` becomes the bounding box of the rect's projected corners, which is what hover cards, labels, accessibility and Claude's tools need. `panned` keeps the ground under the pointer as it's dragged, and `zoomed` keeps the ground under its anchor where it is. The stages' own copies of that arithmetic go through these.
+- **`Easing<Camera>`** eases pitch and heading too, with the heading taking the short way round.
+- **`StageRenderer` (Metal) is unchanged.** The flat view keeps the pitch at 0.
+
+### 2. Height in the stage
+
+- **`StageTile.height` shows the module's queue (R5).** A tile with nothing waiting has the theme's base height. It rises with the messages queued at its inputs, on a logarithmic scale up to a cap in the theme, so one queue of a million doesn't dwarf everything else. A height changes by easing over about a second, as the UX notes ask, not jumping with each count. The tile's hover card gives the queue's figure, so the height can always be read as a number. The Metal renderer keeps its fixed tile depth.
+- **`StageWire.lift`,** for flows between hosts drawn as arcs that rise off the ground, so busy ones stand out and crossing ones come apart.
+- **The stage culls by `visibleGround` and chooses detail with `scale(at:)`** for each district and host, in place of the one `camera.scale`. Near districts show tiles while far ones show totals, and `shownAs` asks the hosts for just that. This is the largest change to `ContinuumStage`.
+- **Lines between the members of a Raft group** (`ContinuumGroups`) are culled and sized as flows are.
+- **Hit-testing takes a ray** (`hit(along:)`). It meets tile tops at their height, then regions on the ground. `hit(at:)` stays, as a ray through that point.
+- **Label placement** works from projected points, as now. Labels behind the camera or past the far limit are left out.
+- **A `city` section in `Theme`:** the base height and the queue's cap, the light, the ground's grid, how far the view fades into the background, and the curve of pitch against zoom that step 6 follows.
+- **Tests:** hits on tilted views, culling at the edges of the view, and detail chosen per district. They need no renderer.
+
+### 3. `RealityStage`: tiles, plates and wires
+
+- **The reconciler** diffs tiles into buffers rather than entities. It rebuilds a shape's mesh only when tiles come or go, and otherwise rewrites the channels that changed. A test runs a pipeline through a `SimulatedHost` and counts mesh rebuilds and buffer rewrites. A still pipeline changes nothing after its first frame.
+- **Tiles:** one merged `LowLevelMesh` for each `TileShape`, split by district if one gets too large, with no entity per tile. Each prism is the shape's outline, rounded as the shader rounds it now.
+  - **Height:** a buffer holds each tile's height, and a kernel writes the tops into the mesh when heights change (0.32 ms of GPU for 2,000 in step 0), so a queue growing (step 2) never rebuilds the mesh.
+  - **Look:** the face is in the role's colour with a lit outline, drawn by one `CustomMaterial` using `MetalStage`'s `sdShape`; the sides are darker, after the Mahjong look; the hatched shadow becomes a real one.
+  - **Each tile's own look** (role colour, hover, selection, ghosting, the failure flash) goes in the vertices' `uv2` to `uv7` channels, copied there from a per-tile buffer, since a merged mesh has one material.
+  - **Hit-testing** stays the stage's own (`hit(along:)`), so nothing needs an entity to point at.
+- **Every `LowLevelMesh` is written through a command buffer:** `replace(bufferIndex:using:)` and `replaceIndices(using:)`, filled by a blit or a kernel. Writing from the CPU (`replaceUnsafeMutableBytes`, `withUnsafeMutableBytes`, `replaceUnsafeMutableIndices`) did nothing on this Mac, whose GPU has its own memory. Data the CPU writes for a kernel gets a buffer for each frame in flight.
+- **Materials:** unlit ones write `emissive_color`, which is what shows; base colour drew black. Making a material takes 120 to 850 ms, and its first frame up to 600 ms more, so `RealityStage` makes all of them once, when the City view is first chosen, before its first frame.
+- **A test guards the prelude:** it draws a material reading `uv2` and `uv3` through `RealityRenderer` and checks the exact pixel colours, so a change to RealityKit's internal names fails loudly.
+- **Regions:** flat plates on the ground, with their outline and glow.
+- **Wires:** flat ribbons a little above the ground, in one `LowLevelMesh` for each kind, rewritten only when the layout changes. Dashes for declared flows, wires that go back and wires that carry only errors come from the material.
+- **What the shared drawing convention draws** (Meep2's `docs/drawing-pipelines.md`), City draws too: the arrows and funnels at a pipeline's edge (`StageSnapshot.arrows`), the casing that keeps crossing wires apart (`StageWire.casing`), and the dashed outline of a copy (`StageTile.isCopy`). Wires are unlit, so the light never turns a Tap's pastel toward brown, which means a tangle and nothing else. A test checks a Tap line's colour by pixel against the Metal stage's.
+- **Light and camera:** one directional light with shadows, one ambient light, and a `PerspectiveCamera` driven from `Camera`. The camera's far plane stays at infinity, RealityKit's default. Its near plane is set each frame from its distance to the ground, since the default of 1 cm is too far when zoomed onto a tile. Tone mapping is off, in `RealityRenderer` and in the view, so the theme's colours match the Metal stage's exactly. Step 0 checked `RealityRenderer`'s by pixel; the view's is still to be checked.
+- **The origin follows the focus:** the reconciler moves the root entity so the camera's centre on the ground sits at RealityKit's origin. Transforms are 32-bit floats, so this keeps what's in view precise, however far across a large mesh it is.
+- **Size in metres is the root's scale,** not a constant in the meshes. Meshes are built in world units, and the root's scale converts them. On the Mac and iPad that scale makes no visible difference, since the camera's distance follows the zoom. On visionOS, when it's built, it sets the Continuum to about a metre across (R4).
+- **Pictures:** `SYNESTHESIA_SNAPSHOTS` also saves `RealityRenderer`'s frames, so `RealityStageTests` can be looked at as `MetalStageTests` are. Tests draw a couple of frames before saving, since a new material's first frame is slow. They wait for `onComplete` asynchronously, since it comes on the main thread and blocking that deadlocks.
+
+### 4. Particles
+
+- **Streams are drawn by the GPU, as now.** A compute kernel turns each stream (path, spacing, phase, colour, style) into quads in a `LowLevelMesh` every frame, facing the camera, so a million messages a second still cost the same as one. The kernel is compiled at run time, as the Metal stage's shaders are.
+- **Facing the camera:** the camera's right and up vectors go to the kernel each frame. Streaks take their direction on screen from the wire's, not the camera's right. Quads are wound anticlockwise as the camera sees them, or they're culled.
+- **Lone particles and tracers** go in the same mesh.
+- **Particles under and over tiles:** depth now decides that. The `over` lists only need a slight lift.
+- **The four styles** (message, rate, fading, tracer) are one unlit `CustomMaterial`, with each particle's style carried in its vertices and drawn by `particle_fragment`'s code.
+
+### 5. Text
+
+- **The glyph atlas is shared** with `MetalStage`, as a `LowLevelTexture`, with glyph quads in a `LowLevelMesh`, drawn by the distance-field `CustomMaterial` from step 0. Its edges take their size in pixels from `fwidth`, so they stay sharp when tilted, and the glyph data drops `pixelsPerTexel`.
+- **Each glyph comes from its `CTRun`'s own font,** since Core Text substitutes fallback fonts for characters such as ▸ and →, and their glyph numbers belong to the fallback.
+- **Labels lie flat on the ground when the view is close to flat, and turn to face the camera as it tilts,** so they stay readable. The hover cards are SwiftUI and stay as they are.
+
+### 6. The surface and switching between views
+
+- **A second canvas surface:** the Mac target supplies one through `CanvasSurfaceProvider`: an `NSView` holding an `NSHostingView` of a `RealityView` (with `content.camera = .virtual` and a `PerspectiveCamera`) showing the `RealityStage` root, and a transparent `NSView` above it that takes every pointer event, as step 0 showed it does. No `ARView`. The pointer handling in `CanvasMTKView` moves into a class both surfaces share, so tiles still move with a plain drag, now along the ground, and drops land on wires and tiles as before.
+- **View ▸ Flat and View ▸ City:** switching between them eases the pitch over about a second, as the UX notes ask, and the camera keeps its centre and scale, so you stay where you were. It's kept per window.
+- **Tilting with the zoom, as maps do, is City's default (R6):** flat at the mesh and the boundary, rising as you zoom into a host and further into a pipeline, along the theme's curve. Because the pitch follows the camera's scale, it eases whenever the zoom does.
+- **Turning and tilting by hand:** the trackpad's rotate gesture turns the heading. A tilt can also be chosen from the View menu (Flat, Tilted, Low) and a small control on the canvas, so nothing important depends on a modifier key. Choosing one holds that pitch, and View ▸ Tilt with Zoom (ticked by default) goes back to following the zoom. ⌃-click stays the right-click.
+
+### 7. Claude and MCP
+
+- **`describe_view`** says which view is shown, with its pitch and heading and whether the tilt follows the zoom.
+- **`show`** can take an `angle`.
+- **`capture_view`** draws from `RealityRenderer` when the City view is shown.
+- **Rules:** the tools stay written once, in `Assistant`. Their definitions change between conversations, never during one.
+
+### 8. Measure, then the background
+
+- **Measure** at 10,000 tiles and 50,000 particles across a mesh of simulated hosts, on a 120 Hz Mac (Apple silicon with ProMotion), profiling with Instruments' Metal System Trace, since RealityKit's own GPU time can't be read from code. Where it falls short, split tiles' meshes further by district, or thin out far districts sooner. Watch for the stall step 0 saw about one frame in 20.
+- **On Intel Macs, aim for 60 Hz.** On the iMac Pro, the City view in a full 5K window mostly held 60 Hz, but not always.
+- **The starfield** becomes a dome of particles, and the dot grid becomes the ground's material.
+
+## Room for other visualisations
+
+Added 1 December 2026. More visualisations are planned besides the Continuum: one with messages as the focus, and another with their contents. Switching between them flips the view 180° about a vertical, horizontal or diagonal axis, like turning over a card. This section doesn't build those visualisations. It leaves seams, so that each one is a new type and a menu item when its time comes.
+
+### The seams
+
+- **A visualisation turns the model into a snapshot.** A protocol in `Stage`, `Visualization`, takes what `CanvasMTKView` and the tools use of `ContinuumStage` today: `frame(at:viewSize:)`, `hit(along:)`, `hover`, `click`, `doubleClick`, `pan`, `zoom`, `fit`, `accessibilityItems()` and its camera. `ContinuumStage` is the first one. Each visualisation owns its camera, layout and level of detail.
+- **What only some visualisations can do goes in small protocols of their own,** so one that can't edit doesn't carry stubs. The first is `TileEditing`: pressing and dragging tiles, and drops, which `pipelineStage(at:)` and `dragTile` do now. The shared pointer handling (step 6) asks for it with `as? TileEditing`.
+- **Focus is shared, and richer than an address.** `ViewFocus` holds a `MeepAddress` and, optionally, a message (a probe's sample or a tracer) and a path into its contents. Each visualisation takes the focus when it comes in and hands it back when it goes, so flipping from a module shows that module's messages, and flipping from a message shows its contents. "Everything has a focus" (design, section 2) then holds across visualisations, as it already does across zoom levels.
+- **Only the visualisation showing asks the hosts for anything.** `activate()` and `deactivate()` start and stop its asks, as `CodeLevel.startAskingForTimes` does. The Continuum's asks are the `shownAs` and `flowsShownAs` it sets now. During a flip, both visualisations are active.
+- **Snapshots stay the one vocabulary.** A visualisation composes tiles, regions, wires, particles and text. When one needs something new, such as a bar, a node in a tree or a column of fields, that primitive is added to `StageSnapshot` and drawn by both renderers. With `CustomMaterial` (R1), `RealityStage` can share the Metal shaders' code, so a new primitive is written once for both.
+- **The renderer and the visualisation are independent.** Flat or City is the renderer and the camera's tilt; Continuum, Messages or Contents is the visualisation. Any pairing works, and changing one keeps the other.
+- **A `VisualizationHost` for each window** holds the visualisations, which one shows, the shared focus and any flip under way. The surfaces draw what it says, and the View menu, the tools and the breadcrumb read it. Visualisations register with it, so adding one touches that list and nothing else.
+
+### The flip
+
+- **It's composited, not built into either scene.** While the flip runs, both visualisations draw into textures: Metal as its readback already does, and RealityKit through `RealityRenderer`. A small Metal overlay draws the two textures as the faces of a card turning 180° in perspective. The face turning away darkens, and the back shows past 90°. Then the overlay goes, and the incoming visualisation's own surface shows. This works the same whichever renderer each side uses, and neither scene knows about the other.
+- **The axis is an angle in the view's plane** (`FlipAxis`): 90° for vertical, 0° for horizontal, and 45° or 135° for the diagonals. It runs through the middle of the view, or through the focus.
+- **Each pair of visualisations keeps its own axis (R7),** so people learn where each one sits:
+  - **Continuum ↔ Messages:** about the vertical axis, turning sideways, as from a map to a timeline.
+  - **Messages ↔ Contents:** about the horizontal axis, tipping down into the detail.
+  - **Continuum ↔ Contents,** straight across: about the diagonal from top left to bottom right.
+- **The direction means something.** Going deeper (Continuum → Messages → Contents) turns one way, and coming back turns the other, so it reads like turning a card over and back again.
+- **Timing:** about 0.7 s, easing in and out like a card turned by hand. With Reduce Motion on, it's a crossfade.
+- **Input** goes to neither visualisation during the flip, then to the incoming one. Pointer events during the flip are dropped.
+- **The outgoing face freezes at its last frame,** and the `RealityView` is paused while the flip runs, so only one RealityKit renderer draws at a time. Step 0 found a `RealityView` and a `RealityRenderer` drawing together fell to 34 and 25 frames a second. Keeping both faces live is only for Macs where a measurement shows two frames fit the display's budget; this is to be re-measured on Apple silicon before deciding for good.
+
+### Where it goes in the order of work
+
+- **After step 1:** the `Visualization` protocol, `TileEditing` and `ViewFocus`, with `ContinuumStage` conforming, before step 2 changes `ContinuumStage` heavily. The surfaces and `Assistant` talk to the protocol. Nothing looks different.
+- **With step 6:** `VisualizationHost`, with the shared pointer handling going through it.
+- **After step 6:** the flip, tested with a visualisation that exists only in the tests, such as a plain grid of labelled tiles, so it's ready before the first real one. It could wait for the first real one instead; the seams are what matter now.
+- **In step 7:** `describe_view` names the visualisation and `show` can take one. The tools' definitions list every visualisation the app has, fixed when it's built, so they never change within a conversation.
+
+## What changes elsewhere
+
+- **`CLAUDE.md`:** `RealityStage` joins the targets that import neither SwiftUI, AppKit nor UIKit. A rule: "Both renderers draw the same snapshot; nothing in `Stage` knows which one is drawing." And another: "A visualisation is a `Visualization` registered with the window's `VisualizationHost`; surfaces and tools talk to the protocol, never to `ContinuumStage` directly." And, from step 0: "`LowLevelMesh`es are written only through a command buffer, never from the CPU", and "Closures handed to RealityKit or Metal (`onComplete`, `addCompletedHandler`) are made in `nonisolated` functions; one written inside `@MainActor` code traps when RealityKit calls it on its own thread." `RealityStage` is in Swift 6's language mode, which catches most of those at compile time.
+- **`Package.swift`:** the `RealityStage` target, depending on `Stage` and `MetalStage`, compiled with `-O` in debug as `MetalStage` is, and `RealityStageTests`.
+- **`architecture-round-1.md`, section 11 (R3):** this becomes step 11, and the iPad moves to step 12.
+- **The iPad** then gets this view without extra work, since `RealityView` and `CustomMaterial` run on iOS 18.
+
+## Not in this plan
+
+- **Buildings for each verb or inflection** (the October idea that a verb is a zone and an inflection a building that grows) are a theme's job, once tiles are meshes. They could be loaded as USDZ through `ModelEntity`, with the theme mapping each verb to a model.
+- **visionOS,** until a newer version comes out (R1, R4). Then the `CustomMaterial`s need Shader Graph versions, since visionOS has no `CustomMaterial`, and the root's scale sets the Continuum to about a metre. Everything else in the plan runs there.
+- **macOS 26 features**, until the design moves its baseline.
+
+## Questions
+
+- **R1. What are the future plans this is for?** Vision Pro, the city-builder look, or both? If visionOS doesn't matter, step 3's tiles and step 5's text could use `CustomMaterial` and reuse today's shaders almost unchanged, which is less work.
+
+**Answer:** The city-builder look. Vision Pro can wait until it has caught up. Please use `CustomMaterial`.
+
+- **R2. Should the Metal view stay for good, or go once City matches it?** I'd keep it. It's exact, cheap, and what the tests and pictures have been built on, and Flat is still the best way to read a pipeline.
+
+**Answer:** Keep it.
+
+- **R3. Where does this go in the order of work?** I'd make it step 11 and the iPad step 12, so the iPad starts with both views.
+
+**Answer:** Before the iPad version.
+
+- **R4. How big should the Continuum be on visionOS?** RealityKit sets no limit, and on the Mac and iPad the size makes no difference (step 3). On visionOS it could sit on a table, inside a volume of about a metre, or fill a room in an immersive space. Either is one setting, so this can wait until visionOS is built.
+
+**Answer:**  In VisionOS it'll probably be a metre, but we won't build for VisionOS until later in the future when a new version of it is released.
+
+- **R5. Should tile height carry data** (throughput, queue depth, handling time), or stay a fixed look for now?
+
+**Answer:** Queue depth.
+
+- **R6. Should City tilt as you zoom (step 6) by default,** or hold whatever pitch you choose?
+
+**Answer:** Tilt on zoom.
+
+- **R7. Which axis should each switch between visualisations flip about?** My suggestion: Continuum ↔ Messages about the vertical axis, turning sideways as if from a map to a timeline; Messages ↔ Contents about the horizontal axis, turning down into the detail; and a diagonal for jumping straight from the Continuum to Contents.
+
+**Answer:** Your suggestion.
